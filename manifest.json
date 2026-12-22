@@ -1,0 +1,22 @@
+{
+  "name": "Palau Kayak Nav & Tides",
+  "short_name": "Palau Flow",
+  "description": "Offline 50m tidal currents, multi-layer charts & GPS navigation for Palau",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#06131d",
+  "theme_color": "#06131d",
+  "icons": [
+    {
+      "src": "./icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ],
+  "scope": "./"
+}

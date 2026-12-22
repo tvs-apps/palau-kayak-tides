@@ -1,0 +1,484 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="theme-color" content="#06131d" />
+<link rel="manifest" href="./manifest.json" />
+<link rel="apple-touch-icon" href="./icon-180.png" />
+<link rel="icon" href="./icon.svg" type="image/svg+xml" />
+<title>Palau Kayak Nav, Tides & Weather</title>
+<style>
+  :root {
+    --bg: #06131d; --panel: rgba(8, 22, 34, 0.92); --border: rgba(148, 200, 230, 0.25);
+    --text: #eef6fb; --muted: #93b4c8; --accent: #38bdf8; --good: #34d399; --warn: #fbbf24; --bad: #f87171;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  input, textarea { user-select: text; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  }
+  #mapWrap { position: fixed; inset: 0; touch-action: none; }
+  canvas.layer { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+
+  #hudTop {
+    position: fixed; top: calc(env(safe-area-inset-top, 0px) + 8px); left: 8px; right: 8px;
+    display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between;
+    pointer-events: none; z-index: 20;
+  }
+  .pillBar {
+    display: flex; gap: 4px; align-items: center; flex-wrap: wrap;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 12px;
+    padding: 5px 6px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    pointer-events: auto;
+  }
+  .btn, select, input[type="date"], input[type="number"], input[type="text"], textarea {
+    background: rgba(255,255,255,0.09); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 8px; font-size: 12px; font-weight: 600;
+    outline: none; font-family: inherit;
+  }
+  .btn { cursor: pointer; position: relative; }
+  .btn.active { background: var(--accent); color: #04131f; border-color: var(--accent); }
+  .btn.good { background: var(--good); color: #041f15; border-color: var(--good); }
+  .btn.warn { background: var(--warn); color: #1c1202; border-color: var(--warn); }
+  .btn.bad { background: rgba(239,68,68,0.22); color: #fca5a5; border-color: rgba(239,68,68,0.5); }
+  .btn:active { transform: scale(0.96); }
+  .wxDot {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: #64748b; margin-right: 4px; vertical-align: middle;
+  }
+  .wxDot.live { background: var(--good); box-shadow: 0 0 6px var(--good); }
+  .wxDot.stale { background: var(--warn); }
+
+  /* Mode switcher bar (Windy-style) */
+  #modeBar {
+    position: fixed; right: 10px; top: calc(env(safe-area-inset-top, 0px) + 60px);
+    display: flex; flex-direction: column; gap: 4px; align-items: stretch;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 11px;
+    padding: 4px; z-index: 18; backdrop-filter: blur(8px);
+  }
+  .modeBtn {
+    background: transparent; color: var(--muted); border: 1px solid transparent;
+    border-radius: 7px; padding: 5px 7px; font-size: 11px; font-weight: 700; cursor: pointer;
+    text-align: center;
+  }
+  .modeBtn.active { background: var(--accent); color: #04131f; }
+
+  #legend {
+    position: fixed; right: 10px; top: calc(env(safe-area-inset-top, 0px) + 196px);
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    padding: 6px 8px; font-size: 10px; z-index: 15; backdrop-filter: blur(8px);
+    min-width: 48px;
+  }
+  .legBar { width: 11px; height: 74px; border-radius: 6px; margin: 4px auto; }
+  .legLbl { text-align: center; color: var(--muted); line-height: 1.15; }
+
+  #gpsPill {
+    position: fixed; left: 8px; top: calc(env(safe-area-inset-top, 0px) + 60px);
+    background: var(--panel); border: 1px solid rgba(56,189,248,0.45); border-radius: 10px;
+    padding: 5px 9px; font-size: 11.5px; z-index: 18; display: none; gap: 9px; align-items: center;
+    flex-wrap: wrap; max-width: calc(100vw - 85px); backdrop-filter: blur(8px);
+  }
+  #gpsPill.show { display: flex; }
+
+  #wxNotice {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    top: calc(env(safe-area-inset-top, 0px) + 60px);
+    background: rgba(251,191,36,0.2); border: 1px solid rgba(251,191,36,0.6);
+    color: #fde68a; border-radius: 99px; padding: 5px 12px; font-size: 11.5px; font-weight: 700;
+    z-index: 19; display: none; cursor: pointer; backdrop-filter: blur(8px);
+  }
+  #wxNotice.show { display: block; }
+
+  /* Floating Cards above Bottom HUD */
+  .floatCard {
+    position: fixed; left: 8px; bottom: calc(env(safe-area-inset-bottom, 0px) + 144px);
+    width: min(385px, calc(100vw - 16px)); max-height: 56vh; overflow-y: auto;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 10px 12px; z-index: 26; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    display: none; box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+  }
+  .floatCard.show { display: block; }
+  .cardHead { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 5px; }
+  .tapBig { font-size: 19px; font-weight: 800; letter-spacing: -0.3px; }
+  .tapMeta { font-size: 11px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0; }
+  #tapNav { font-size: 11.5px; color: var(--good); font-weight: 700; margin-bottom: 4px; display: none; }
+  #tapNote { font-size: 11.5px; color: #d6e9f5; margin-bottom: 5px; display: none; }
+  #tapWxBox {
+    background: rgba(255,255,255,0.05); border: 1px solid rgba(148,200,230,0.18);
+    border-radius: 9px; padding: 6px 8px; margin: 5px 0 6px; font-size: 11.5px; line-height: 1.45;
+    display: none;
+  }
+  .ripBadge {
+    display: inline-block; padding: 1px 6px; border-radius: 99px; font-size: 10px; font-weight: 800;
+    background: rgba(239,68,68,0.28); color: #fecaca; border: 1px solid rgba(248,113,113,0.65);
+  }
+  #sparkCanvas { width: 100%; height: 44px; display: block; border-radius: 6px; background: rgba(0,0,0,0.28); }
+  .cardActions { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
+
+  /* Route Planner Bar */
+  #routePanel {
+    position: fixed; left: 8px; right: 68px; top: calc(env(safe-area-inset-top, 0px) + 56px);
+    max-width: 520px;
+    background: var(--panel); border: 1px solid rgba(56,189,248,0.4); border-radius: 14px;
+    padding: 9px 11px; z-index: 28; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    display: none; box-shadow: 0 8px 26px rgba(0,0,0,0.45);
+  }
+  #routePanel.show { display: block; }
+  .routeRow { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+  .routeStats { font-size: 11.8px; line-height: 1.45; color: var(--text); background: rgba(0,0,0,0.28); border-radius: 9px; padding: 7px 9px; }
+  .hazChips { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }
+  .hazChip {
+    font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 99px; cursor: pointer;
+    border: 1px solid rgba(251,191,36,0.55); background: rgba(251,191,36,0.18); color: #fde68a;
+  }
+  .hazChip.sev3 { border-color: rgba(248,113,113,0.7); background: rgba(239,68,68,0.25); color: #fecaca; }
+  .hazChip.active { outline: 2px solid #ffffff; }
+
+  /* Drift Inspector Card */
+  #driftCard { border-color: rgba(251,191,36,0.55); z-index: 30; }
+  #driftCanvas { width: 100%; height: 124px; display: block; border-radius: 9px; background: rgba(4,14,24,0.72); margin: 6px 0; }
+  .driftGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 8px; font-size: 11.5px; }
+  .driftCell { background: rgba(255,255,255,0.05); border-radius: 7px; padding: 5px 7px; }
+  .driftLbl { font-size: 10px; color: var(--muted); }
+  .driftVal { font-size: 12px; font-weight: 800; margin-top: 1px; }
+  #driftTip { font-size: 11.5px; color: var(--good); background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.35); border-radius: 8px; padding: 6px 8px; margin-top: 7px; }
+
+  #hudBottom {
+    position: fixed; left: 8px; right: 8px; bottom: calc(env(safe-area-inset-bottom, 0px) + 8px);
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 7px 10px 8px; z-index: 20; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  }
+  .timeRow { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px; flex-wrap: wrap; }
+  .clockDisp { font-size: 13.5px; font-weight: 800; color: var(--accent); }
+  .tideSummary { font-size: 11px; color: var(--muted); }
+  #tideWrap { position: relative; width: 100%; height: 46px; margin: 2px 0; }
+  #tideCanvas { width: 100%; height: 100%; display: block; border-radius: 8px; background: rgba(0,0,0,0.25); }
+  #timeSlider { width: 100%; margin: 3px 0 0; accent-color: var(--accent); height: 22px; }
+
+  /* Modals */
+  .modalBackdrop {
+    position: fixed; inset: 0; background: rgba(4, 13, 21, 0.88); z-index: 90;
+    display: none; align-items: center; justify-content: center; padding: 14px;
+    backdrop-filter: blur(10px);
+  }
+  .modalBackdrop.show { display: flex; }
+  .modalBox {
+    width: min(470px, 100%); max-height: 88vh; overflow-y: auto;
+    background: #0a1e2e; border: 1px solid var(--border); border-radius: 16px; padding: 15px;
+  }
+  .listRow {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 8px 9px; border-radius: 10px; background: rgba(255,255,255,0.05); margin-top: 6px; font-size: 12px;
+  }
+  .dayRow { cursor: pointer; transition: background 0.12s; }
+  .dayRow:hover { background: rgba(56,189,248,0.16); }
+  .tag { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 99px; background: rgba(52,211,153,0.18); color: var(--good); }
+  .tag.mem { background: rgba(251,191,36,0.18); color: var(--warn); }
+  .catChip {
+    font-size: 11px; font-weight: 700; padding: 5px 9px; border-radius: 99px; cursor: pointer;
+    border: 1px solid var(--border); background: rgba(255,255,255,0.06); color: var(--muted);
+  }
+  .catChip.on { color: #04131f; border-color: transparent; }
+  .swatches { display: flex; gap: 7px; flex-wrap: wrap; margin: 6px 0 10px; }
+  .swatch { width: 26px; height: 26px; border-radius: 50%; cursor: pointer; border: 2px solid transparent; }
+  .swatch.sel { border-color: #ffffff; transform: scale(1.14); }
+  .progBar { width: 100%; height: 6px; background: rgba(255,255,255,0.12); border-radius: 4px; overflow: hidden; margin-top: 8px; display: none; }
+  .progFill { height: 100%; width: 0%; background: var(--accent); transition: width 0.1s; }
+  .fieldLbl { font-size: 11px; color: var(--muted); margin: 8px 0 3px; display: block; }
+  .chkRow { font-size: 12px; display: flex; align-items: flex-start; gap: 7px; cursor: pointer; margin: 7px 0; line-height: 1.35; }
+</style>
+</head>
+<body>
+
+<div id="mapWrap">
+  <canvas id="baseCanvas" class="layer"></canvas>
+  <canvas id="heatCanvas" class="layer"></canvas>
+  <canvas id="flowCanvas" class="layer"></canvas>
+  <canvas id="uiCanvas" class="layer"></canvas>
+</div>
+
+<div id="hudTop">
+  <div class="pillBar">
+    <select id="layerSelect" title="Base Map Layer"><option value="reef">Reef & Islands</option></select>
+    <select id="presetSelect" title="Jump to Pass">
+      <option value="full">Southern Lagoon</option>
+      <option value="koror">Koror / Malakal</option>
+      <option value="kb">KB Bridge</option>
+      <option value="lighthouse">Lighthouse Pass</option>
+      <option value="ulong">Ulong Channel</option>
+      <option value="ngerumekaol">Ngerumekaol Pass</option>
+      <option value="german">German Channel</option>
+      <option value="denges">Denges Pass</option>
+      <option value="peleliu">Peleliu North</option>
+    </select>
+    <button id="btnFlow" class="btn active">Flow</button>
+    <button id="btnHeat" class="btn active">Heat</button>
+  </div>
+  <div class="pillBar">
+    <button id="btnWx" class="btn"><span id="wxDot" class="wxDot"></span>Wx</button>
+    <button id="btnPins" class="btn">Pins</button>
+    <button id="btnRoute" class="btn">Route</button>
+    <button id="btnGps" class="btn">GPS</button>
+    <button id="btnFollow" class="btn" style="display:none;">◎</button>
+    <button id="btnPacks" class="btn">Packs</button>
+  </div>
+</div>
+
+<!-- Windy-Style Layer Mode Switcher -->
+<div id="modeBar">
+  <button class="modeBtn active" data-mode="tides">Tide</button>
+  <button class="modeBtn" data-mode="wind">Wind</button>
+  <button class="modeBtn" data-mode="waves">Wave</button>
+  <button class="modeBtn" data-mode="rain">Rain</button>
+</div>
+
+<div id="wxNotice">No weather cached for this date · Tap to load Wx</div>
+
+<div id="gpsPill">
+  <span id="gpsSog"><b>0.0</b> kt</span>
+  <span id="gpsCog">COG —</span>
+  <span id="gpsCur" style="color:#38bdf8;">Cur —</span>
+  <span id="gpsWx" style="color:#fbbf24;display:none;">Wind —</span>
+  <span id="gpsAcc" style="color:#93b4c8;">±—m</span>
+</div>
+
+<div id="legend">
+  <div id="legTop" class="legLbl"><b>2.0+</b> kt</div>
+  <div id="legBar" class="legBar"></div>
+  <div id="legBot" class="legLbl"><b>0.0</b> kt</div>
+</div>
+
+<!-- Route Planner Bar -->
+<div id="routePanel">
+  <div class="routeRow" style="justify-content:space-between;">
+    <div style="display:flex;gap:5px;align-items:center;flex-wrap:wrap;">
+      <button id="btnRouteDraw" class="btn active">+ Tap Map</button>
+      <button id="btnRouteUndo" class="btn">Undo</button>
+      <button id="btnRouteRev" class="btn">⇄</button>
+      <button id="btnRouteSave" class="btn">Save</button>
+      <button id="btnRouteClear" class="btn bad">Clear</button>
+    </div>
+    <button id="btnRouteClose" class="btn" style="padding:4px 8px;">✕</button>
+  </div>
+  <div class="routeRow">
+    <label style="font-size:11.5px;color:var(--muted);">Speed:</label>
+    <input id="routeSpeedInput" type="number" min="2" max="12" step="0.5" value="5.5" style="width:58px;padding:4px 6px;" />
+    <span style="font-size:11.5px;color:var(--muted);">km/h</span>
+    <span id="routeStartLabel" style="font-size:11.5px;color:var(--accent);font-weight:700;margin-left:6px;">Launch: —</span>
+    <button id="btnRouteUseMapTime" class="btn" style="padding:4px 7px;font-size:11px;margin-left:auto;">Sync Time</button>
+  </div>
+  <div id="routeStats" class="routeStats">Tap the map (or any marker) to build a kayak route. Scrub the tide slider below to test different launch times.</div>
+  <div id="routeHazards" class="hazChips"></div>
+</div>
+
+<!-- Tap Inspector Card (Tides + Localized Wind/Waves/Rain) -->
+<div id="tapCard" class="floatCard">
+  <div class="cardHead">
+    <div>
+      <div id="tapTitle" style="font-size:13.5px;font-weight:800;display:none;"></div>
+      <div>
+        <span id="tapSpeed" class="tapBig">0.00 kt</span>
+        <span id="tapDir" style="font-size:12.5px;font-weight:700;color:#38bdf8;margin-left:6px;">—</span>
+      </div>
+    </div>
+    <button id="btnCloseTap" class="btn" style="padding:3px 8px;">✕</button>
+  </div>
+  <div id="tapNote"></div>
+  <div id="tapNav"></div>
+  <div id="tapWxBox"></div>
+  <div class="tapMeta">
+    <span id="tapDepth">Depth: —</span>
+    <span id="tapTide">Tide: —</span>
+    <span id="tapCoord">—</span>
+  </div>
+  <canvas id="sparkCanvas"></canvas>
+  <div class="cardActions">
+    <button id="btnTapSavePin" class="btn" style="font-size:11.5px;">+ Save Pin</button>
+    <button id="btnTapEditPin" class="btn" style="font-size:11.5px;display:none;">Edit Pin</button>
+    <button id="btnTapAddRoute" class="btn" style="font-size:11.5px;">+ Add to Route</button>
+  </div>
+</div>
+
+<!-- Tricky Current / Wave Drift Inspector Card -->
+<div id="driftCard" class="floatCard">
+  <div class="cardHead">
+    <div id="driftTitle" style="font-size:13px;font-weight:800;color:#fde68a;">⚠ Tricky Spot #1</div>
+    <div style="display:flex;gap:4px;">
+      <button id="btnDriftPrev" class="btn" style="padding:3px 7px;">◀</button>
+      <button id="btnDriftNext" class="btn" style="padding:3px 7px;">▶</button>
+      <button id="btnCloseDrift" class="btn" style="padding:3px 8px;">✕</button>
+    </div>
+  </div>
+  <canvas id="driftCanvas"></canvas>
+  <div id="driftGrid" class="driftGrid"></div>
+  <div id="driftTip"></div>
+  <div class="cardActions">
+    <button id="btnJumpBestWindow" class="btn good" style="width:100%;font-size:12px;display:none;">Shift Launch to Best Window</button>
+  </div>
+</div>
+
+<div id="hudBottom">
+  <div class="timeRow">
+    <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+      <button id="btnPlay" class="btn">▶</button>
+      <button id="btnStepBack" class="btn">-1h</button>
+      <button id="btnStepFwd" class="btn">+1h</button>
+      <input id="datePicker" type="date" min="2026-01-01" max="2030-12-31" />
+      <button id="btnNow" class="btn">Now</button>
+    </div>
+    <div style="text-align:right;">
+      <div id="clockLabel" class="clockDisp">2026-12-20 09:00 PWT</div>
+      <div id="tideLabel" class="tideSummary">Load Core Pack to start</div>
+    </div>
+  </div>
+  <div id="tideWrap"><canvas id="tideCanvas"></canvas></div>
+  <input id="timeSlider" type="range" min="0" max="1425" step="15" value="540" />
+</div>
+
+<!-- Offline Weather (Open-Meteo + Terrain/Reef Physics) Modal -->
+<div id="wxModal" class="modalBackdrop">
+  <div class="modalBox">
+    <div class="cardHead" style="margin-bottom:8px;">
+      <div style="font-size:16px;font-weight:800;">Offline Weather & Reef Waves</div>
+      <button id="btnCloseWx" class="btn">Done</button>
+    </div>
+    <div id="wxMetaBanner" style="font-size:12px;color:var(--muted);line-height:1.45;margin-bottom:10px;">
+      Fetch a 7-day Open-Meteo marine & wind forecast on Koror Wi-Fi. Stored locally (~200 KB) for full offline Windy-style overlays in the Rock Islands.
+    </div>
+
+    <button id="btnFetchWx" class="btn active" style="width:100%;padding:10px;font-size:13.5px;margin-bottom:6px;">
+      ↻ Fetch Live 7-Day Forecast (Open-Meteo)
+    </button>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+      <button id="btnDemoWx" class="btn" style="flex:1;font-size:11.5px;">⚡ Sample Trade-Wind Test</button>
+      <button id="btnImportPwx" class="btn" style="font-size:11.5px;">Import .pwx</button>
+      <button id="btnExportPwx" class="btn" style="font-size:11.5px;">Export .pwx</button>
+    </div>
+    <input id="pwxFilePicker" type="file" accept=".pwx,.json" style="display:none;" />
+    <div id="wxStatus" style="font-size:11.5px;color:var(--warn);margin-bottom:8px;"></div>
+
+    <div style="background:rgba(255,255,255,0.04);border:1px solid var(--border);border-radius:10px;padding:8px 10px;margin-bottom:10px;">
+      <label class="chkRow">
+        <input id="chkMicroPhysics" type="checkbox" checked />
+        <span><b>Local Landmass & Reef Physics (150m)</b><br>
+        <span style="color:var(--muted);font-size:11px;">Models Rock Island wind shadows, channel funneling, tide-aware barrier reef wave breaking, lagoon fetch chop & pass rips.</span></span>
+      </label>
+      <label class="chkRow" style="margin-bottom:2px;">
+        <input id="chkRouteWx" type="checkbox" checked />
+        <span><b>Factor Wind & Waves into Route Planner</b><br>
+        <span style="color:var(--muted);font-size:11px;">Includes headwind drag, beam leeway & standing-wave hazards in ETA.</span></span>
+      </label>
+    </div>
+
+    <div style="font-size:11px;color:var(--muted);margin-bottom:4px;">7-Day Summary (tap any day to inspect on map):</div>
+    <div id="wxDailyList"></div>
+
+    <div style="margin-top:10px;text-align:right;">
+      <button id="btnClearWx" class="btn bad" style="font-size:11px;">Clear Cached Weather</button>
+    </div>
+  </div>
+</div>
+
+<!-- Offline Packs Modal -->
+<div id="packModal" class="modalBackdrop">
+  <div class="modalBox">
+    <div class="cardHead" style="margin-bottom:8px;">
+      <div style="font-size:16px;font-weight:800;">Offline Data Packs</div>
+      <button id="btnCloseModal" class="btn">Done</button>
+    </div>
+    <div style="font-size:12px;color:var(--muted);line-height:1.45;margin-bottom:10px;">
+      Open <b>.ppack</b> (50m tides + reef bathymetry) and <b>.ptiles</b> (Satellite, Navionics, Sonar) from your iPhone <b>Files</b> app.
+    </div>
+    <label class="chkRow" style="margin-bottom:10px;">
+      <input id="chkPinOpfs" type="checkbox" checked />
+      <span>Pin to App Storage (instant next launch)</span>
+    </label>
+    <input id="filePicker" type="file" multiple style="display:none;" />
+    <button id="btnPickFiles" class="btn active" style="width:100%;padding:10px;font-size:13.5px;">
+      + Open Pack(s) from Files (.ppack / .ptiles)
+    </button>
+    <div id="packStatus" style="font-size:11.5px;color:var(--warn);margin-top:8px;"></div>
+    <div id="progBar" class="progBar"><div id="progFill" class="progFill"></div></div>
+    <div id="packList" style="margin-top:10px;"></div>
+    <div id="appStatus" style="font-size:11px;color:var(--muted);margin-top:12px;text-align:center;"></div>
+  </div>
+</div>
+
+<!-- Pins, Markers & GPX/KML Manager Modal -->
+<div id="pinsModal" class="modalBackdrop">
+  <div class="modalBox">
+    <div class="cardHead" style="margin-bottom:8px;">
+      <div style="font-size:16px;font-weight:800;">Markers, GPX & KML</div>
+      <button id="btnClosePins" class="btn">Done</button>
+    </div>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:6px;">Toggle Map Categories:</div>
+    <div id="catChips" style="display:flex;gap:5px;flex-wrap:wrap;margin-bottom:12px;"></div>
+
+    <input id="gpxFilePicker" type="file" accept=".gpx,.kml,.xml,application/gpx+xml,application/vnd.google-earth.kml+xml" multiple style="display:none;" />
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">
+      <button id="btnImportGpx" class="btn active" style="flex:1;">+ Import GPX / KML</button>
+      <button id="btnExportGpx" class="btn">Export GPX</button>
+      <button id="btnExportKml" class="btn">Export KML</button>
+    </div>
+    <div id="pinsStatus" style="font-size:11.5px;color:var(--good);margin-bottom:6px;"></div>
+
+    <div style="display:flex;gap:6px;margin-bottom:8px;">
+      <button id="pinsTabPins" class="btn active" style="flex:1;">My Pins</button>
+      <button id="pinsTabRoutes" class="btn" style="flex:1;">Saved Routes</button>
+      <button id="pinsTabPalau" class="btn" style="flex:1;">Palau POIs</button>
+    </div>
+    <input id="pinsSearch" type="text" placeholder="Search markers or routes..." style="width:100%;margin-bottom:6px;" />
+    <div id="groupStyleBar" style="margin-bottom:6px;"></div>
+    <div id="pinsList"></div>
+  </div>
+</div>
+
+<!-- Pin / Group Style Editor Modal -->
+<div id="pinEditModal" class="modalBackdrop">
+  <div class="modalBox" style="width:min(380px,100%);">
+    <div class="cardHead">
+      <div id="pinEditTitle" style="font-size:15px;font-weight:800;">Edit Pin</div>
+      <button id="btnClosePinEdit" class="btn">Cancel</button>
+    </div>
+    <label class="fieldLbl" id="editPinNameLbl">Name</label>
+    <input id="editPinName" type="text" style="width:100%;" />
+
+    <label class="fieldLbl">Icon / Category</label>
+    <select id="editPinCat" style="width:100%;">
+      <option value="camp">⛺ Camp / Bivouac</option>
+      <option value="beach">🏖 Beach / Landing</option>
+      <option value="pass">🌊 Tidal Pass / Channel</option>
+      <option value="dock">⚓ Dock / Launch</option>
+      <option value="snorkel">★ Snorkel / Lake / Cave</option>
+      <option value="hazard">⚠ Hazard / Restricted</option>
+      <option value="island">🏝 Island / Landmark</option>
+      <option value="custom">📍 Custom Waypoint</option>
+    </select>
+
+    <label class="fieldLbl">Marker Color</label>
+    <div id="editPinSwatches" class="swatches"></div>
+
+    <div id="editPinNoteWrap">
+      <label class="fieldLbl">Notes (e.g. permit, tide depth, landing tip)</label>
+      <textarea id="editPinNote" rows="3" style="width:100%;resize:vertical;"></textarea>
+      <div id="editPinCoords" style="font-size:11px;color:var(--muted);margin-top:6px;"></div>
+    </div>
+
+    <div style="display:flex;gap:8px;margin-top:12px;">
+      <button id="btnSavePinEdit" class="btn active" style="flex:1;padding:9px;">Save</button>
+      <button id="btnDeletePinEdit" class="btn bad" style="padding:9px 12px;">Delete</button>
+    </div>
+  </div>
+</div>
+
+<script src="./gpx-kml.js"></script>
+<script src="./weather-engine.js"></script>
+<script src="./route-engine.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
