@@ -126,7 +126,13 @@
         if (!p) return;
         if (typeof progress === 'number') { if (p.onProgress) p.onProgress(progress); return; }
         opfsPending.delete(id);
-        if (ok) p.resolve(items ?? true); else p.reject(new Error(error));
+        if (ok) p.resolve(items ?? true); else p.reject(new Error(error || 'OPFS error'));
+      };
+      opfsWorker.onerror = (err) => {
+        const msg = (err && err.message) ? err.message : 'OPFS worker failed';
+        for (const p of opfsPending.values()) p.reject(new Error(msg));
+        opfsPending.clear();
+        opfsWorker = null;
       };
     }
     return opfsWorker;
@@ -2033,7 +2039,7 @@
     el.querySelectorAll('button[data-rm]').forEach((b) => b.addEventListener('click', async () => {
       const fn = b.dataset.rm;
       const rec = loadedPacks.get(fn);
-      if (rec && rec.pinned) { try { await opfsCall({ cmd: 'delete', name: fn }); } catch (_) {} }
+      if (rec && rec.pinned) { try { await opfsCall({ cmd: 'delete', filename: fn, name: fn }); } catch (_) {} }
       if (rec && rec.layerId) tileLayers.delete(rec.layerId);
       loadedPacks.delete(fn);
       refreshLayerDropdown(); renderPackList(); renderStaticLayers();
@@ -2054,13 +2060,22 @@
       try {
         st.textContent = `Loading ${file.name}…`;
         let pinned = false;
+        let loadFile = file;
         if (pin && getOpfsWorker()) {
+          if (navigator.storage && navigator.storage.persist) {
+            navigator.storage.persist().catch(() => {});
+          }
           pb.style.display = 'block'; pf.style.width = '0%';
-          await opfsCall({ cmd: 'write', name: file.name, file }, (p) => { pf.style.width = `${Math.round(p * 100)}%`; });
+          await opfsCall({ cmd: 'write', filename: file.name, name: file.name, file }, (p) => { pf.style.width = `${Math.round(p * 100)}%`; });
           pinned = true; pb.style.display = 'none';
+          try {
+            const root = await navigator.storage.getDirectory();
+            const fh = await root.getFileHandle(file.name);
+            loadFile = await fh.getFile();
+          } catch (_) {}
         }
-        if (file.name.toLowerCase().endsWith('.ppack')) await loadCorePPack(file, pinned);
-        else if (file.name.toLowerCase().endsWith('.ptiles')) await loadTilePack(file, pinned);
+        if (loadFile.name.toLowerCase().endsWith('.ppack')) await loadCorePPack(loadFile, pinned);
+        else if (loadFile.name.toLowerCase().endsWith('.ptiles')) await loadTilePack(loadFile, pinned);
         else throw new Error('Expected .ppack or .ptiles file');
         st.textContent = `✓ Loaded ${file.name}`;
       } catch (err) {
@@ -2105,14 +2120,19 @@
       const root = await navigator.storage.getDirectory();
       const files = [];
       for await (const [name, handle] of root.entries()) {
-        if (handle.kind === 'file' && (name.endsWith('.ppack') || name.endsWith('.ptiles'))) {
+        const lo = name.toLowerCase();
+        if (handle.kind === 'file' && (lo.endsWith('.ppack') || lo.endsWith('.ptiles'))) {
           files.push(await handle.getFile());
         }
       }
-      files.sort((a, b) => (a.name.endsWith('.ppack') ? -1 : 1));
+      files.sort((a, b) => (a.name.toLowerCase().endsWith('.ppack') ? 0 : 1) - (b.name.toLowerCase().endsWith('.ppack') ? 0 : 1));
       for (const f of files) {
-        if (f.name.endsWith('.ppack')) await loadCorePPack(f, true);
-        else await loadTilePack(f, true);
+        try {
+          if (f.name.toLowerCase().endsWith('.ppack')) await loadCorePPack(f, true);
+          else await loadTilePack(f, true);
+        } catch (err) {
+          console.warn('Skipped corrupt OPFS pack:', f.name, err);
+        }
       }
     } catch (_) {}
 

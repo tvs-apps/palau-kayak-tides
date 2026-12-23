@@ -1,9 +1,11 @@
 // Streams large .ppack / .ptiles files into iOS OPFS in 4 MB chunks (zero RAM spike)
 self.onmessage = async (e) => {
-  const { id, cmd, filename, file } = e.data;
+  const { id, cmd, file } = e.data;
+  const filename = e.data.filename || e.data.name;
   try {
     const root = await navigator.storage.getDirectory();
-    if (cmd === 'save') {
+    if (cmd === 'write' || cmd === 'save') {
+      if (!filename || !file) throw new Error('Missing filename or file');
       const fh = await root.getFileHandle(filename, { create: true });
       const CHUNK = 4 * 1024 * 1024;
       const total = file.size;
@@ -22,7 +24,7 @@ self.onmessage = async (e) => {
         } finally {
           access.close();
         }
-      } else {
+      } else if (typeof fh.createWritable === 'function') {
         const wr = await fh.createWritable();
         let off = 0;
         while (off < total) {
@@ -32,13 +34,18 @@ self.onmessage = async (e) => {
           self.postMessage({ id, progress: off / Math.max(1, total) });
         }
         await wr.close();
+      } else {
+        throw new Error('Browser does not support OPFS file writing');
       }
       self.postMessage({ id, ok: true });
     } else if (cmd === 'delete') {
+      if (!filename) throw new Error('Missing filename');
       await root.removeEntry(filename);
       self.postMessage({ id, ok: true });
+    } else {
+      self.postMessage({ id, ok: false, error: `Unknown OPFS command: ${cmd}` });
     }
   } catch (err) {
-    self.postMessage({ id, ok: false, error: err.message || String(err) });
+    self.postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) });
   }
 };
