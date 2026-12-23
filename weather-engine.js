@@ -34,6 +34,9 @@ window.PalauWeather = (() => {
   // Downsampled terrain & bathymetry grid (~140-170m) derived from .ppack depthU8 + USGS 10m DEM
   let T = null; // { wx, wy, mercBounds, cellM, depthMsl: Float32Array, landMask: Uint8Array, elevM: Float32Array }
   let dem = null; // High-res ~50m Mercator elevation grid from palau_dem.bin.gz
+  let atlas = null; // Precomputed 16-dir Mac 2D Navier-Stokes Wind CFD Atlas
+  let activeAtlasU = null, activeAtlasV = null;
+  let activeAtlasKey = '', activeAtlasMeanToRad = 0;
   let microCacheKey = '';
   let windExpGrid = null;   // Float32Array(wx * wy) [0.24..1.24]
   let shadowHGrid = null;   // Float32Array(wx * wy) meters effective upwind lee ceiling
@@ -151,6 +154,103 @@ window.PalauWeather = (() => {
       }
     }
     microCacheKey = '';
+  }
+
+
+  // --- Precomputed Mac 2D Navier-Stokes Wind CFD Atlas ---
+  function loadWindAtlasBuffer(rawBuf) {
+    const dv = new DataView(rawBuf);
+    const hdrLen = dv.getUint32(0, true);
+    const hdr = JSON.parse(new TextDecoder().decode(new Uint8Array(rawBuf, 4, hdrLen)));
+    const planeLen = hdr.nx * hdr.ny;
+    const totalBytes = hdr.nDir * 2 * planeLen;
+    const data = new Int8Array(rawBuf, 4 + hdrLen, totalBytes);
+    atlas = {
+      nx: hdr.nx, ny: hdr.ny, nDir: hdr.nDir,
+      invScale: 1.0 / (hdr.scale || 80.0),
+      mercBounds: hdr.mercBounds,
+      planeLen,
+      data,
+    };
+    activeAtlasU = new Float32Array(planeLen);
+    activeAtlasV = new Float32Array(planeLen);
+    activeAtlasKey = '';
+  }
+
+  function prepareAtlasForDir(windFromDeg) {
+    if (!atlas) return;
+    const normDeg = ((windFromDeg % 360) + 360) % 360;
+    const qDeg = Math.round(normDeg / 2) * 2;
+    const key = String(qDeg);
+    if (key === activeAtlasKey) return;
+
+    const { nDir, planeLen, data, invScale } = atlas;
+    const stepDeg = 360.0 / nDir;
+    const fDir = (normDeg / stepDeg) % nDir;
+    const d0 = Math.floor(fDir) % nDir;
+    const d1 = (d0 + 1) % nDir;
+    const t = fDir - Math.floor(fDir);
+    const w0 = 1.0 - t, w1 = t;
+
+    // Preserve exact 1.000 free-stream speed halfway between bracketing compass directions
+    const r0 = ((d0 * stepDeg + 180) % 360) * Math.PI / 180;
+    const r1 = ((d1 * stepDeg + 180) % 360) * Math.PI / 180;
+    const refU = w0 * Math.sin(r0) + w1 * Math.sin(r1);
+    const refV = w0 * Math.cos(r0) + w1 * Math.cos(r1);
+    const normFix = 1.0 / Math.max(0.95, Math.hypot(refU, refV));
+    const s0 = w0 * invScale * normFix;
+    const s1 = w1 * invScale * normFix;
+
+    const offU0 = (d0 * 2) * planeLen;
+    const offV0 = (d0 * 2 + 1) * planeLen;
+    const offU1 = (d1 * 2) * planeLen;
+    const offV1 = (d1 * 2 + 1) * planeLen;
+
+    for (let i = 0; i < planeLen; i++) {
+      activeAtlasU[i] = data[offU0 + i] * s0 + data[offU1 + i] * s1;
+      activeAtlasV[i] = data[offV0 + i] * s0 + data[offV1 + i] * s1;
+    }
+    activeAtlasMeanToRad = ((normDeg + 180) % 360) * Math.PI / 180;
+    activeAtlasKey = key;
+  }
+
+  function sampleAtlasBilinear(mx, my) {
+    if (!atlas || !activeAtlasKey) return null;
+    const [x0, y0, x1, y1] = atlas.mercBounds;
+    const fx = (mx - x0) / (x1 - x0) * atlas.nx - 0.5;
+    const fy = (y1 - my) / (y1 - y0) * atlas.ny - 0.5;
+    if (fx < 0 || fx >= atlas.nx - 1 || fy < 0 || fy >= atlas.ny - 1) return null;
+    const ix = fx | 0, iy = fy | 0;
+    const tx = fx - ix, ty = fy - iy;
+    const w = atlas.nx;
+    const i00 = iy * w + ix, i10 = i00 + 1, i01 = i00 + w, i11 = i01 + 1;
+    const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+    return [
+      activeAtlasU[i00] * w00 + activeAtlasU[i10] * w10 + activeAtlasU[i01] * w01 + activeAtlasU[i11] * w11,
+      activeAtlasV[i00] * w00 + activeAtlasV[i10] * w10 + activeAtlasV[i01] * w01 + activeAtlasV[i11] * w11,
+    ];
+  }
+
+  function smoothGridInPlace(grid, wx, wy, passes = 2) {
+    const tmp = new Float32Array(wx * wy);
+    for (let p = 0; p < passes; p++) {
+      for (let r = 0; r < wy; r++) {
+        const ro = r * wx;
+        const rU = r > 0 ? (r - 1) * wx : ro;
+        const rD = r < wy - 1 ? (r + 1) * wx : ro;
+        for (let c = 0; c < wx; c++) {
+          const cL = c > 0 ? c - 1 : c;
+          const cR = c < wx - 1 ? c + 1 : c;
+          tmp[ro + c] = (
+            grid[ro + c] * 4 +
+            grid[ro + cL] * 2 + grid[ro + cR] * 2 +
+            grid[rU + c] * 2 + grid[rD + c] * 2 +
+            grid[rU + cL] + grid[rU + cR] + grid[rD + cL] + grid[rD + cR]
+          ) * 0.0625;
+        }
+      }
+      grid.set(tmp);
+    }
   }
 
   function loadElevationBuffer(rawBuf) {
@@ -516,7 +616,16 @@ window.PalauWeather = (() => {
 
   function prepareFieldAt(utcMs, tideEtaM = 0) {
     if (!ensureSnapshotAt(utcMs)) return false;
-    if (!T || !microEnabled) return true;
+    if (!microEnabled) return true;
+    if (!T) {
+      if (atlas) {
+        let wu = 0, wv = 0;
+        for (const p of snapWx) { wu += p.u; wv += p.v; }
+        const wTo = Math.hypot(wu, wv) > 1e-4 ? ((Math.atan2(wu, wv) * 180 / Math.PI) + 360) % 360 : 250;
+        prepareAtlasForDir((wTo + 180) % 360);
+      }
+      return true;
+    }
 
     // Mean domain wind & offshore swell direction for the causal sweep
     let wu = 0, wv = 0, su = 0, sv = 0, mc = 0;
@@ -532,9 +641,15 @@ window.PalauWeather = (() => {
     const qS = Math.round(swellFromDeg / 3) * 3;
     const qE = Math.round(tideEtaM * 4) / 4; // 0.25m tide buckets for reef-crest depth!
     const key = `${qW}|${qS}|${qE}`;
+    if (atlas && microEnabled) {
+      prepareAtlasForDir(windFromDeg);
+    }
     if (key !== microCacheKey) {
       runWindAndFetchSweep(windFromDeg, tideEtaM);
       runSwellReefSweep(swellFromDeg, tideEtaM);
+      smoothGridInPlace(windExpGrid, T.wx, T.wy, 2);
+      smoothGridInPlace(fetchGrid, T.wx, T.wy, 2);
+      smoothGridInPlace(swellTransGrid, T.wx, T.wy, 2);
       microCacheKey = key;
     }
     return true;
@@ -586,16 +701,26 @@ window.PalauWeather = (() => {
   function sampleMicroCell(mx, my) {
     if (!T || !microEnabled || !microCacheKey) return null;
     const [x0, y0, x1, y1] = T.mercBounds;
-    const col = ((mx - x0) / (x1 - x0) * T.wx) | 0;
-    const row = ((y1 - my) / (y1 - y0) * T.wy) | 0;
-    if (col < 0 || col >= T.wx || row < 0 || row >= T.wy) return null;
-    const idx = row * T.wx + col;
+    const fx = (mx - x0) / (x1 - x0) * T.wx - 0.5;
+    const fy = (y1 - my) / (y1 - y0) * T.wy - 0.5;
+    if (fx < -0.5 || fx > T.wx - 0.5 || fy < -0.5 || fy > T.wy - 0.5) return null;
+    const cfx = Math.max(0, Math.min(T.wx - 1.0001, fx));
+    const cfy = Math.max(0, Math.min(T.wy - 1.0001, fy));
+    const ix = cfx | 0, iy = cfy | 0;
+    const tx = cfx - ix, ty = cfy - iy;
+    const w = T.wx;
+    const i00 = iy * w + ix, i10 = i00 + 1, i01 = i00 + w, i11 = i01 + 1;
+    const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
+    const nearCol = Math.max(0, Math.min(T.wx - 1, Math.round(fx)));
+    const nearRow = Math.max(0, Math.min(T.wy - 1, Math.round(fy)));
+    const nearIdx = nearRow * w + nearCol;
+    const elevHere = dem ? sampleElevAtMerc(mx, my) : 0;
     return {
-      land: T.landMask[idx] === 1,
-      depthMsl: T.depthMsl[idx],
-      windExp: windExpGrid[idx],
-      fetchM: fetchGrid[idx],
-      swellTrans: swellTransGrid[idx],
+      land: dem ? (elevHere >= 1.0) : (T.landMask[nearIdx] === 1),
+      depthMsl: T.depthMsl[i00] * w00 + T.depthMsl[i10] * w10 + T.depthMsl[i01] * w01 + T.depthMsl[i11] * w11,
+      windExp: windExpGrid[i00] * w00 + windExpGrid[i10] * w10 + windExpGrid[i01] * w01 + windExpGrid[i11] * w11,
+      fetchM: fetchGrid[i00] * w00 + fetchGrid[i10] * w10 + fetchGrid[i01] * w01 + fetchGrid[i11] * w11,
+      swellTrans: swellTransGrid[i00] * w00 + swellTransGrid[i10] * w10 + swellTransGrid[i01] * w01 + swellTransGrid[i11] * w11,
     };
   }
 
@@ -607,11 +732,26 @@ window.PalauWeather = (() => {
     const mr = sampleMarineIDW(lon, lat);
     const mc = sampleMicroCell(mx, my);
 
-    const windExp = mc ? mc.windExp : 1.0;
-    const windU = wx.u * windExp;
-    const windV = wx.v * windExp;
-    const windMs = wx.spd * windExp;
-    const gustMs = Math.max(windMs, wx.gust * (0.45 + 0.55 * windExp));
+    let windExp = mc ? mc.windExp : 1.0;
+    let windU = wx.u * windExp;
+    let windV = wx.v * windExp;
+    let windMs = wx.spd * windExp;
+
+    if (microEnabled && atlas && activeAtlasKey) {
+      const av = sampleAtlasBilinear(mx, my);
+      if (av) {
+        const localToRad = wx.spd > 1e-4 ? Math.atan2(wx.u, wx.v) : activeAtlasMeanToRad;
+        const dAng = localToRad - activeAtlasMeanToRad;
+        const ca = Math.cos(dAng), sa = Math.sin(dAng);
+        const uRot = av[0] * ca + av[1] * sa;
+        const vRot = -av[0] * sa + av[1] * ca;
+        windU = uRot * wx.spd;
+        windV = vRot * wx.spd;
+        windExp = Math.hypot(uRot, vRot);
+        windMs = wx.spd * windExp;
+      }
+    }
+    const gustMs = Math.max(windMs, wx.gust * (0.45 + 0.55 * Math.min(1.25, windExp)));
 
     const windToDeg = windMs > 0.05 ? (((Math.atan2(windU, windV) * 180 / Math.PI) + 360) % 360) : 0;
     const windFromDeg = (windToDeg + 180) % 360;
@@ -956,6 +1096,8 @@ window.PalauWeather = (() => {
   return {
     initTerrainFromCore,
     loadElevationBuffer,
+    loadWindAtlasBuffer,
+    hasWindAtlas: () => !!atlas,
     sampleElevAtMerc,
     hasDem: () => !!dem,
     fetchOpenMeteo,

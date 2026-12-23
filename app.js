@@ -2260,3 +2260,24 @@
 
   boot();
 })();
+
+  // Load precomputed Mac 2D Navier-Stokes Wind CFD Atlas (~1.5 MB gzipped, offline-cached)
+  (async () => {
+    try {
+      const resp = await fetch('./palau_wind_atlas.bin.gz');
+      if (!resp.ok) return;
+      let buf;
+      if (typeof DecompressionStream === 'function' && resp.body) {
+        buf = await new Response(resp.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+      } else {
+        buf = await resp.arrayBuffer();
+      }
+      if (window.PalauWeather && window.PalauWeather.loadWindAtlasBuffer) {
+        window.PalauWeather.loadWindAtlasBuffer(buf);
+        if (typeof renderStaticLayers === 'function') renderStaticLayers();
+      }
+    } catch (err) {
+      console.warn('Wind CFD atlas load skipped:', err);
+    }
+  })();
+

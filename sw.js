@@ -1,4 +1,4 @@
-const CACHE_NAME = 'palau-flow-app-v10';
+const CACHE_NAME = 'palau-flow-app-v11';
 const ASSETS = [
   './',
   './index.html',
@@ -6,7 +6,7 @@ const ASSETS = [
   './gpx-kml.js',
   './route-engine.js',
   './weather-engine.js',
-  './pois.json', './palau_dem.bin.gz',
+  './pois.json', './palau_dem.bin.gz', './palau_wind_atlas.bin.gz',
   './opfs-worker.js',
   './manifest.json',
   './icon.svg',
