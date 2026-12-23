@@ -664,7 +664,7 @@
       }
       const [mx, my] = lonLatToMerc(p.lon, p.lat);
       const [sx, sy] = mercToScreen(mx, my);
-      if (sx < -30 || sx > cssW + 30 || sy < 48 || sy > cssH - 125) continue;
+      const _hbM = document.getElementById('hudBottom'); const _botLim = _hbM ? _hbM.getBoundingClientRect().top - 4 : (cssH - 125); if (sx < -30 || sx > cssW + 30 || sy < 52 || sy > _botLim) continue;
 
       const meta = CAT_META[p.cat] || CAT_META.custom;
       const col = p.color || meta.color;
@@ -867,7 +867,7 @@
     const targetM = view.mpp * 80;
     const niceM = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].find((v) => v >= targetM * 0.6) || 1000;
     const barPx = niceM / view.mpp;
-    const bx = cssW - barPx - 18, by = cssH - 154;
+    const _hb = document.getElementById('hudBottom'); const _hbTop = _hb ? _hb.getBoundingClientRect().top : (cssH - 154); const bx = cssW - barPx - 14, by = Math.min(cssH - 58, _hbTop - 16);
     uiCtx.fillStyle = 'rgba(6, 19, 29, 0.72)';
     uiCtx.fillRect(bx - 6, by - 14, barPx + 12, 22);
     uiCtx.strokeStyle = '#e2f1fa'; uiCtx.lineWidth = 2;
@@ -2079,6 +2079,7 @@
     updateLegend();
     updateWxBadges();
     window.addEventListener('resize', resize);
+    window.addEventListener('palau:hud-resize', () => { drawTideChart(); drawUIOverlay(); });
     resize();
     jumpPreset('full');
 
