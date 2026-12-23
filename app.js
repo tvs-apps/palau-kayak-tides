@@ -37,7 +37,6 @@
     tides: { top: '<b>2.0+</b> kt', bot: '<b>0.0</b> kt', grad: 'linear-gradient(to top, #22d3ee 0%, #34d399 25%, #facc15 50%, #fb923c 75%, #ef4444 92%, #e879f9 100%)' },
     wind:  { top: '<b>48+</b> kt',  bot: '<b>0</b> kt',   grad: 'linear-gradient(to top, #6271b7 0%, #39619f 8%, #448ca6 17%, #4aa686 25%, #5cb356 33%, #b4bc3c 42%, #d8802a 52%, #c43630 63%, #9c266a 79%, #762e9c 100%)' },
     waves: { top: '<b>3.2+</b> m',  bot: '<b>0.0</b> m',  grad: 'linear-gradient(to top, #546c9c 0%, #368ab2 13%, #3ea894 25%, #70b85c 41%, #d4b238 56%, #d65e2e 75%, #a82a6c 100%)' },
-    rain:  { top: '<b>20+</b> mm',  bot: '<b>0</b> mm',   grad: 'linear-gradient(to top, rgba(96,165,220,0.25) 0%, #4084d6 10%, #38b282 25%, #e0c030 45%, #dc6028 70%, #b82c88 100%)' },
   };
 
   // Core tidal model state
@@ -48,8 +47,14 @@
   const tileLayers = new Map();
   const loadedPacks = new Map();
   let activeLayerId = 'reef';
-  let activeMode = 'tides'; // 'tides' | 'wind' | 'waves' | 'rain'
+  let activeMode = 'tides'; // 'tides' | 'wind' | 'waves'
   let showFlow = true, showHeat = true;
+  let showSqualls = localStorage.getItem('palau_show_squalls_v1') !== '0';
+  let timelineMode = localStorage.getItem('palau_timeline_mode_v1') || '24h'; // '24h' | '7d' | 'mini'
+  if (!['24h', '7d', 'mini'].includes(timelineMode)) timelineMode = '24h';
+  let lastExpandedTl = timelineMode === '7d' ? '7d' : '24h';
+  let weekStartUtcMs = null;
+  let weekCache = null;
   let currentMalakalEtaMsl = 0;
 
   // Markers, custom pins & saved routes
@@ -101,6 +106,7 @@
   const flowCanvas  = document.getElementById('flowCanvas');
   const uiCanvas    = document.getElementById('uiCanvas');
   const tideCanvas  = document.getElementById('tideCanvas');
+  const weekCanvas  = document.getElementById('weekCanvas');
   const sparkCanvas = document.getElementById('sparkCanvas');
   const driftCanvas = document.getElementById('driftCanvas');
   const baseCtx  = baseCanvas.getContext('2d');
@@ -108,6 +114,7 @@
   const flowCtx  = flowCanvas.getContext('2d');
   const uiCtx    = uiCanvas.getContext('2d');
   const tideCtx  = tideCanvas.getContext('2d');
+  const weekCtx  = weekCanvas ? weekCanvas.getContext('2d') : null;
   const sparkCtx = sparkCanvas.getContext('2d');
   const driftCtx = driftCanvas.getContext('2d');
 
@@ -539,74 +546,138 @@
   const heatOffCtx = heatOff.getContext('2d');
   let heatBounds = null;
 
+  const squallOff = document.createElement('canvas');
+  const squallOffCtx = squallOff.getContext('2d');
+  let squallBounds = null;
+
   function drawHeatmapFast() {
     heatCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     heatCtx.clearRect(0, 0, cssW, cssH);
-    if (!showHeat || !heatBounds || heatOff.width <= 0) return;
-    const [sx0, sy0] = mercToScreen(heatBounds[0], heatBounds[3]);
-    const [sx1, sy1] = mercToScreen(heatBounds[2], heatBounds[1]);
     heatCtx.imageSmoothingEnabled = true;
-    heatCtx.drawImage(heatOff, sx0, sy0, sx1 - sx0, sy1 - sy0);
+    if (showHeat && heatBounds && heatOff.width > 0) {
+      const [sx0, sy0] = mercToScreen(heatBounds[0], heatBounds[3]);
+      const [sx1, sy1] = mercToScreen(heatBounds[2], heatBounds[1]);
+      heatCtx.drawImage(heatOff, sx0, sy0, sx1 - sx0, sy1 - sy0);
+    }
+    if (showSqualls && squallBounds && squallOff.width > 0) {
+      const [sx0, sy0] = mercToScreen(squallBounds[0], squallBounds[3]);
+      const [sx1, sy1] = mercToScreen(squallBounds[2], squallBounds[1]);
+      heatCtx.drawImage(squallOff, sx0, sy0, sx1 - sx0, sy1 - sy0);
+    }
+  }
+
+  function drawSquallOverlay(curBounds, utcMs) {
+    if (!showSqualls || !WX.prepareFieldAt(utcMs, currentMalakalEtaMsl)) {
+      squallBounds = null;
+      return;
+    }
+    const scale = 6;
+    const sw = Math.max(1, Math.ceil(cssW / scale)), sh = Math.max(1, Math.ceil(cssH / scale));
+    if (squallOff.width !== sw || squallOff.height !== sh) { squallOff.width = sw; squallOff.height = sh; }
+    const img = squallOffCtx.createImageData(sw, sh), data = img.data;
+    let hasRain = false;
+
+    for (let py = 0; py < sh; py++) {
+      const my = view.cy - ((py + 0.5) * scale - cssH * 0.5) * view.mpp;
+      for (let px = 0; px < sw; px++) {
+        const mx = view.cx + ((px + 0.5) * scale - cssW * 0.5) * view.mpp;
+        const s = WX.sampleAtMerc(mx, my, utcMs, currentMalakalEtaMsl, 0, 0);
+        if (!s || !s.valid || s.precipMm < 0.25) continue;
+        hasRain = true;
+        const o = (py * sw + px) * 4;
+        const isStorm = (s.wxCode >= 95) || s.wxIcon === '⛈' || s.precipMm >= 6.0;
+        const streak = ((px + py * 2) % 5 === 0) ? 1.24 : 0.86;
+        if (isStorm) {
+          data[o] = 192; data[o + 1] = 110; data[o + 2] = 252;
+          data[o + 3] = Math.min(120, Math.round((48 + Math.min(14, s.precipMm) * 5.2) * streak));
+        } else {
+          const [r, g, b] = WX.rainColorRGBA(s.precipMm);
+          data[o] = r; data[o + 1] = g; data[o + 2] = b;
+          data[o + 3] = Math.min(104, Math.round((28 + Math.min(10, s.precipMm) * 9.0) * streak));
+        }
+      }
+    }
+
+    if (!hasRain) {
+      squallBounds = null;
+      return;
+    }
+    squallOffCtx.putImageData(img, 0, 0);
+    squallBounds = curBounds;
+    heatCtx.imageSmoothingEnabled = true;
+    heatCtx.drawImage(squallOff, 0, 0, cssW, cssH);
   }
 
   function drawHeatmap() {
     heatCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     heatCtx.clearRect(0, 0, cssW, cssH);
-    if (!showHeat) { heatBounds = null; return; }
     const curBounds = [
       view.cx - cssW * 0.5 * view.mpp,
       view.cy - cssH * 0.5 * view.mpp,
       view.cx + cssW * 0.5 * view.mpp,
       view.cy + cssH * 0.5 * view.mpp,
     ];
-
     const utcMs = getSelectedUtcMs();
 
-    // --- TIDES MODE (50m harmonic current speed heatmap) ---
-    if (activeMode === 'tides') {
-      if (!H) return;
-      const scale = 3;
-      const hw = Math.max(1, Math.ceil(cssW / scale)), hh = Math.max(1, Math.ceil(cssH / scale));
-      if (heatOff.width !== hw || heatOff.height !== hh) { heatOff.width = hw; heatOff.height = hh; }
-      const img = heatOffCtx.createImageData(hw, hh), data = img.data;
-      const [x0, y0, x1, y1] = H.mercBounds;
-      const invW = H.nx / (x1 - x0), invH = H.ny / (y1 - y0), stride = H.nx * H.ny;
-
-      for (let py = 0; py < hh; py++) {
-        const my = view.cy - ((py + 0.5) * scale - cssH * 0.5) * view.mpp;
-        const row = ((y1 - my) * invH) | 0;
-        if (row < 0 || row >= H.ny) continue;
-        const baseRow = row * H.nx;
-        for (let px = 0; px < hw; px++) {
-          const mx = view.cx + ((px + 0.5) * scale - cssW * 0.5) * view.mpp;
-          const col = ((mx - x0) * invW) | 0;
-          if (col < 0 || col >= H.nx) continue;
-          const idx = baseRow + col;
-          if (depthU8[idx] === 0) continue;
-          let u = uWeights[0] * sqrtLUT[uvQ[idx] + 127], v = vWeights[0] * sqrtLUT[uvQ[stride + idx] + 127];
-          let pU = 2 * stride + idx, pV = 14 * stride + idx;
-          for (let k = 0; k < 6; k++) {
-            u += uWeights[1 + 2 * k] * sqrtLUT[uvQ[pU] + 127] + uWeights[2 + 2 * k] * sqrtLUT[uvQ[pU + stride] + 127];
-            v += vWeights[1 + 2 * k] * sqrtLUT[uvQ[pV] + 127] + vWeights[2 + 2 * k] * sqrtLUT[uvQ[pV + stride] + 127];
-            pU += 2 * stride; pV += 2 * stride;
-          }
-          const kt = Math.hypot(u, v) * KT_PER_MS;
-          if (kt < 0.08) continue;
-          const [r, g, b] = speedColorRGBA(kt);
-          const o = (py * hw + px) * 4;
-          data[o] = r; data[o + 1] = g; data[o + 2] = b;
-          data[o + 3] = Math.min(130, Math.round((kt - 0.08) / 1.4 * 120 + 20));
-        }
-      }
-      heatOffCtx.putImageData(img, 0, 0);
-      heatBounds = curBounds;
-      heatCtx.imageSmoothingEnabled = true;
-      heatCtx.drawImage(heatOff, 0, 0, cssW, cssH);
+    if (!showHeat) {
+      heatBounds = null;
+      drawSquallOverlay(curBounds, utcMs);
       return;
     }
 
-    // --- WIND / WAVES / RAIN MODES (Localized Windy-Style Heatmap) ---
-    if (!WX.prepareFieldAt(utcMs, currentMalakalEtaMsl)) return;
+    // --- TIDES MODE (50m harmonic current speed heatmap) ---
+    if (activeMode === 'tides') {
+      if (H) {
+        const scale = 3;
+        const hw = Math.max(1, Math.ceil(cssW / scale)), hh = Math.max(1, Math.ceil(cssH / scale));
+        if (heatOff.width !== hw || heatOff.height !== hh) { heatOff.width = hw; heatOff.height = hh; }
+        const img = heatOffCtx.createImageData(hw, hh), data = img.data;
+        const [x0, y0, x1, y1] = H.mercBounds;
+        const invW = H.nx / (x1 - x0), invH = H.ny / (y1 - y0), stride = H.nx * H.ny;
+
+        for (let py = 0; py < hh; py++) {
+          const my = view.cy - ((py + 0.5) * scale - cssH * 0.5) * view.mpp;
+          const row = ((y1 - my) * invH) | 0;
+          if (row < 0 || row >= H.ny) continue;
+          const baseRow = row * H.nx;
+          for (let px = 0; px < hw; px++) {
+            const mx = view.cx + ((px + 0.5) * scale - cssW * 0.5) * view.mpp;
+            const col = ((mx - x0) * invW) | 0;
+            if (col < 0 || col >= H.nx) continue;
+            const idx = baseRow + col;
+            if (depthU8[idx] === 0) continue;
+            let u = uWeights[0] * sqrtLUT[uvQ[idx] + 127], v = vWeights[0] * sqrtLUT[uvQ[stride + idx] + 127];
+            let pU = 2 * stride + idx, pV = 14 * stride + idx;
+            for (let k = 0; k < 6; k++) {
+              u += uWeights[1 + 2 * k] * sqrtLUT[uvQ[pU] + 127] + uWeights[2 + 2 * k] * sqrtLUT[uvQ[pU + stride] + 127];
+              v += vWeights[1 + 2 * k] * sqrtLUT[uvQ[pV] + 127] + vWeights[2 + 2 * k] * sqrtLUT[uvQ[pV + stride] + 127];
+              pU += 2 * stride; pV += 2 * stride;
+            }
+            const kt = Math.hypot(u, v) * KT_PER_MS;
+            if (kt < 0.08) continue;
+            const [r, g, b] = speedColorRGBA(kt);
+            const o = (py * hw + px) * 4;
+            data[o] = r; data[o + 1] = g; data[o + 2] = b;
+            data[o + 3] = Math.min(130, Math.round((kt - 0.08) / 1.4 * 120 + 20));
+          }
+        }
+        heatOffCtx.putImageData(img, 0, 0);
+        heatBounds = curBounds;
+        heatCtx.imageSmoothingEnabled = true;
+        heatCtx.drawImage(heatOff, 0, 0, cssW, cssH);
+      } else {
+        heatBounds = null;
+      }
+      drawSquallOverlay(curBounds, utcMs);
+      return;
+    }
+
+    // --- WIND / WAVES MODES (Localized Windy-Style Heatmap) ---
+    if (!WX.prepareFieldAt(utcMs, currentMalakalEtaMsl)) {
+      heatBounds = null;
+      squallBounds = null;
+      return;
+    }
     const scale = 5;
     const hw = Math.max(1, Math.ceil(cssW / scale)), hh = Math.max(1, Math.ceil(cssH / scale));
     if (heatOff.width !== hw || heatOff.height !== hh) { heatOff.width = hw; heatOff.height = hh; }
@@ -624,21 +695,12 @@
         if (activeMode === 'wind') {
           const [r, g, b] = WX.windColorRGBA(s.windKt);
           data[o] = r; data[o + 1] = g; data[o + 2] = b;
-          data[o + 3] = s.land ? 58 : 126; // subtle on land, Windy-style shading on water
+          data[o + 3] = s.land ? 58 : 126;
         } else if (activeMode === 'waves') {
           if (s.land) continue;
           const [r, g, b] = WX.waveColorRGBA(s.waveH);
           data[o] = r; data[o + 1] = g; data[o + 2] = b;
           data[o + 3] = Math.min(148, Math.round(52 + s.waveH * 55));
-        } else if (activeMode === 'rain') {
-          if (s.precipMm >= 0.1) {
-            const [r, g, b] = WX.rainColorRGBA(s.precipMm);
-            data[o] = r; data[o + 1] = g; data[o + 2] = b;
-            data[o + 3] = Math.min(165, Math.round(55 + s.precipMm * 16));
-          } else if (s.cloudPct > 35) {
-            data[o] = 148; data[o + 1] = 180; data[o + 2] = 208;
-            data[o + 3] = Math.round(((s.cloudPct - 35) / 65) * 48);
-          }
         }
       }
     }
@@ -646,6 +708,7 @@
     heatBounds = curBounds;
     heatCtx.imageSmoothingEnabled = true;
     heatCtx.drawImage(heatOff, 0, 0, cssW, cssH);
+    drawSquallOverlay(curBounds, utcMs);
   }
 
   function drawArrow(ctx, x0, y0, x1, y1, color, width = 3, dashed = false) {
@@ -940,75 +1003,526 @@
     if (selectedHazardIdx >= 0) renderDriftCard();
   }
 
-  // --- Tide Chart & Cards ---
-  function drawTideChart() {
-    const hh = String(Math.floor(selMin / 60)).padStart(2, '0'), mm = String(selMin % 60).padStart(2, '0');
-    document.getElementById('clockLabel').textContent = `${selDateStr}  ${hh}:${mm} PWT`;
-    if (!H) return;
+  // --- Switchable Timelines (24h Detail, 7-Day Windy Overview & Mini) ---
+  const WK_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const WK_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
+  function pwtMidnightUtc(utcMs) {
+    const d = new Date(utcMs + PWT_OFFSET_MS);
+    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0) - PWT_OFFSET_MS;
+  }
+
+  function getTimelineAnchor() {
+    if (tapPt) {
+      return {
+        mx: tapPt.mx,
+        my: tapPt.my,
+        label: tapPt.poi ? tapPt.poi.name : 'Selected spot',
+      };
+    }
+    const [mx, my] = lonLatToMerc(134.35, 7.18);
+    return { mx, my, label: 'Rock Islands' };
+  }
+
+  function computeRainChipInfo(utcMs) {
+    const anc = getTimelineAnchor();
+    if (!WX.isUtcCovered(utcMs)) {
+      return { shortTxt: WX.hasPack() ? 'Out of Wx' : 'Load Wx', cls: '', covered: false };
+    }
+    const nowS = WX.sampleAtMerc(anc.mx, anc.my, utcMs, 0, 0, 0);
+    if (!nowS || !nowS.valid) return { shortTxt: 'Wx —', cls: '', covered: false };
+
+    if (nowS.precipMm >= 0.3) {
+      const storm = (nowS.wxCode >= 95) || nowS.wxIcon === '⛈' || nowS.precipMm >= 6.0;
+      return {
+        shortTxt: `${storm ? '⛈' : '🌧'} ${nowS.precipMm.toFixed(1)}mm/h`,
+        cls: storm ? 'storm' : 'rain',
+        covered: true,
+      };
+    }
+
+    for (let h = 1; h <= 18; h++) {
+      const t = utcMs + h * 3600000;
+      if (!WX.isUtcCovered(t)) break;
+      const s = WX.sampleAtMerc(anc.mx, anc.my, t, 0, 0, 0);
+      if (s && s.valid && s.precipMm >= 0.35) {
+        const d = new Date(t + PWT_OFFSET_MS);
+        const hh = `${String(d.getUTCHours()).padStart(2, '0')}:00`;
+        const storm = (s.wxCode >= 95) || s.wxIcon === '⛈' || s.precipMm >= 6.0;
+        return {
+          shortTxt: `${storm ? '⛈' : '🌦'} ${hh}`,
+          cls: storm ? 'storm' : '',
+          covered: true,
+        };
+      }
+    }
+    return { shortTxt: `${nowS.wxIcon || '☀'} Dry 18h+`, cls: '', covered: true };
+  }
+
+  function ensureWeekWindow(selUtc) {
+    const meta = WX.getPackMeta();
+    const spanMs = 7 * 86400000;
+    if (weekStartUtcMs == null) {
+      if (meta && selUtc >= pwtMidnightUtc(meta.startUtcMs) && selUtc < pwtMidnightUtc(meta.startUtcMs) + spanMs) {
+        weekStartUtcMs = pwtMidnightUtc(meta.startUtcMs);
+      } else {
+        weekStartUtcMs = pwtMidnightUtc(selUtc);
+      }
+    } else if (selUtc < weekStartUtcMs || selUtc >= weekStartUtcMs + spanMs) {
+      if (meta && selUtc >= pwtMidnightUtc(meta.startUtcMs) && selUtc < pwtMidnightUtc(meta.startUtcMs) + spanMs) {
+        weekStartUtcMs = pwtMidnightUtc(meta.startUtcMs);
+      } else {
+        weekStartUtcMs = pwtMidnightUtc(selUtc);
+      }
+    }
+    return weekStartUtcMs;
+  }
+
+  function drawMiniWindArrow(ctx, x, y, windFromDeg, len) {
+    // Point arrow in direction wind blows TOWARD (matches map particles)
+    const toRad = ((windFromDeg + 180) - 90) * Math.PI / 180;
+    const dx = Math.cos(toRad), dy = Math.sin(toRad);
+    const x0 = x - dx * (len * 0.5), y0 = y - dy * (len * 0.5);
+    const x1 = x + dx * (len * 0.5), y1 = y + dy * (len * 0.5);
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+    ctx.fillStyle = 'rgba(255,255,255,0.92)';
+    ctx.lineWidth = 1.4;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x1, y1);
+    ctx.stroke();
+    const ang = Math.atan2(y1 - y0, x1 - x0);
+    const hl = 3.8;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x1 - hl * Math.cos(ang - 0.55), y1 - hl * Math.sin(ang - 0.55));
+    ctx.lineTo(x1 - hl * Math.cos(ang + 0.55), y1 - hl * Math.sin(ang + 0.55));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function buildWeekCache(startUtc) {
+    const anc = getTimelineAnchor();
+    const meta = WX.getPackMeta();
+    const key = [
+      startUtc,
+      Math.round(anc.mx / 200),
+      Math.round(anc.my / 200),
+      meta ? meta.fetchedAtUtcMs : 0,
+      WX.isMicroEnabled() ? 1 : 0,
+      H ? 1 : 0,
+    ].join('|');
+    if (weekCache && weekCache.key === key) return weekCache;
+
+    const slots = [];
+    let hasWx = false;
+    for (let i = 0; i < 56; i++) {
+      const utcMs = startUtc + i * 3 * 3600000;
+      const s = WX.isUtcCovered(utcMs) ? WX.sampleAtMerc(anc.mx, anc.my, utcMs, 0, 0, 0) : null;
+      if (s && s.valid) hasWx = true;
+      slots.push({ utcMs, wx: (s && s.valid) ? s : null });
+    }
+
+    const days = [];
+    const iconRank = (wx) => {
+      if (!wx) return 0;
+      if ((wx.wxCode >= 95) || wx.wxIcon === '⛈') return 5;
+      if (wx.precipMm >= 2.0) return 4;
+      if (wx.precipMm >= 0.3) return 3;
+      if ((wx.cloudPct || 0) >= 65) return 2;
+      return 1;
+    };
+    for (let d = 0; d < 7; d++) {
+      const dUtc = startUtc + d * 86400000;
+      const dt = new Date(dUtc + PWT_OFFSET_MS);
+      let maxWind = 0, maxGust = 0, maxWave = 0, rainSum = 0, bestRank = -1, dayIcon = '';
+      let wxCount = 0;
+      for (let k = 0; k < 8; k++) {
+        const s = slots[d * 8 + k].wx;
+        if (!s) continue;
+        wxCount++;
+        if (s.windKt > maxWind) maxWind = s.windKt;
+        if (s.gustKt > maxGust) maxGust = s.gustKt;
+        if (!s.land && s.waveH > maxWave) maxWave = s.waveH;
+        rainSum += s.precipMm * 3;
+        // Prefer daytime hours (06:00-18:00 -> k=2..6) for weather icon
+        const r = iconRank(s) + (k >= 2 && k <= 6 ? 0.5 : 0);
+        if (r > bestRank) { bestRank = r; dayIcon = s.wxIcon || '☀'; }
+      }
+      days.push({
+        label: `${WK_DAYS[dt.getUTCDay()]} ${dt.getUTCDate()}`,
+        maxWind,
+        maxGust,
+        maxWave,
+        rainSum,
+        icon: dayIcon,
+        hasWx: wxCount > 0,
+      });
+    }
+
+    let tides = null;
+    if (H) {
+      tides = new Float32Array(169);
+      const wc = new Float64Array(6), ws = new Float64Array(6);
+      for (let h = 0; h <= 168; h++) {
+        computeWeightsAtUtcMs(startUtc + h * 3600000, wc, ws);
+        tides[h] = evalMalakalMllw(wc, ws);
+      }
+    }
+
+    weekCache = { key, startUtc, slots, days, tides, hasWx, spotLabel: anc.label };
+    return weekCache;
+  }
+
+  function drawWeekTimeline() {
+    if (!weekCanvas || !weekCtx) return;
+    const selUtc = getSelectedUtcMs();
+    const startUtc = ensureWeekWindow(selUtc);
+    const cache = buildWeekCache(startUtc);
+
+    const rect = weekCanvas.getBoundingClientRect();
+    const w = Math.max(180, Math.round(rect.width)), h = Math.max(90, Math.round(rect.height));
+    weekCanvas.width = w * dpr; weekCanvas.height = h * dpr;
+    weekCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    weekCtx.clearRect(0, 0, w, h);
+
+    const dayW = w / 7;
+    const yHead = 18;
+    const yRain = 46;
+    const yWind = 82;
+    const yBot = h;
+    const selDayIdx = Math.max(0, Math.min(6, Math.floor((selUtc - startUtc) / 86400000)));
+
+    // 1. Alternating day backgrounds & header strip
+    for (let d = 0; d < 7; d++) {
+      const x = d * dayW;
+      if (d === selDayIdx) {
+        weekCtx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+        weekCtx.fillRect(x, 0, dayW, yHead);
+      } else if (d % 2 === 1) {
+        weekCtx.fillStyle = 'rgba(255, 255, 255, 0.03)';
+        weekCtx.fillRect(x, 0, dayW, h);
+      }
+      weekCtx.fillStyle = d === selDayIdx ? '#7dd3fc' : '#b7d4e5';
+      weekCtx.font = d === selDayIdx ? '800 10px -apple-system, sans-serif' : '700 9.5px -apple-system, sans-serif';
+      weekCtx.textAlign = 'center';
+      weekCtx.fillText(cache.days[d].label, x + dayW * 0.5, 12.5);
+    }
+
+    // Horizontal band separators
+    weekCtx.strokeStyle = 'rgba(148, 200, 230, 0.16)';
+    weekCtx.lineWidth = 1;
+    for (const y of [yHead, yRain, yWind]) {
+      weekCtx.beginPath(); weekCtx.moveTo(0, y + 0.5); weekCtx.lineTo(w, y + 0.5); weekCtx.stroke();
+    }
+
+    if (cache.hasWx) {
+      const slotW = w / 56;
+      // 2. Rain bars & probability shading (yHead..yRain)
+      for (let i = 0; i < 56; i++) {
+        const s = cache.slots[i].wx;
+        if (!s) continue;
+        const x = i * slotW;
+        if (s.precipProb >= 20) {
+          const ph = Math.min(yRain - yHead - 3, (s.precipProb / 100) * (yRain - yHead - 4));
+          weekCtx.fillStyle = 'rgba(56, 189, 248, 0.14)';
+          weekCtx.fillRect(x, yRain - ph, slotW, ph);
+        }
+        if (s.precipMm >= 0.15) {
+          const rh = Math.max(2, Math.min(yRain - yHead - 3, (s.precipMm / 8.0) * (yRain - yHead - 4)));
+          const isStorm = (s.wxCode >= 95) || s.wxIcon === '⛈' || s.precipMm >= 6.0;
+          weekCtx.fillStyle = isStorm ? 'rgba(216, 130, 255, 0.92)' : 'rgba(56, 189, 248, 0.88)';
+          weekCtx.fillRect(x + 0.4, yRain - rh, Math.max(1.2, slotW - 0.8), rh);
+        }
+      }
+      // Daily icons & rain totals
+      for (let d = 0; d < 7; d++) {
+        const info = cache.days[d];
+        if (!info.hasWx) continue;
+        const cx = (d + 0.5) * dayW;
+        weekCtx.font = '12px sans-serif';
+        weekCtx.textAlign = 'center';
+        weekCtx.fillText(info.icon, cx, yHead + 14);
+        if (info.rainSum >= 1.0) {
+          weekCtx.font = '700 8.5px -apple-system, sans-serif';
+          weekCtx.fillStyle = '#bae6fd';
+          weekCtx.fillText(`${Math.round(info.rainSum)}mm`, cx, yRain - 2.5);
+        }
+      }
+
+      // 3. Windy-style thermal wind ribbon + direction arrows (yRain..yWind)
+      for (let i = 0; i < 56; i++) {
+        const s = cache.slots[i].wx;
+        if (!s) continue;
+        const x = i * slotW;
+        const [r, g, b] = WX.windColorRGBA(s.windKt);
+        weekCtx.fillStyle = `rgba(${r},${g},${b},0.78)`;
+        weekCtx.fillRect(x, yRain + 1, slotW + 0.6, yWind - yRain - 1);
+        if (s.gustKt - s.windKt >= 4.5) {
+          const [gr, gg, gb] = WX.windColorRGBA(s.gustKt);
+          weekCtx.fillStyle = `rgba(${gr},${gg},${gb},0.92)`;
+          weekCtx.fillRect(x, yRain + 1, slotW + 0.6, 4);
+        }
+      }
+      const arrowOffsets = dayW >= 62 ? [2, 6] : [4];
+      for (let d = 0; d < 7; d++) {
+        const info = cache.days[d];
+        if (!info.hasWx) continue;
+        for (const k of arrowOffsets) {
+          const s = cache.slots[d * 8 + k].wx;
+          if (!s) continue;
+          const ax = (d * 8 + k + 0.5) * slotW;
+          drawMiniWindArrow(weekCtx, ax, yRain + 13, s.windFromDeg, 10);
+        }
+        const cx = (d + 0.5) * dayW;
+        weekCtx.font = '800 9.5px -apple-system, sans-serif';
+        weekCtx.textAlign = 'center';
+        weekCtx.fillStyle = 'rgba(4,14,22,0.78)';
+        weekCtx.fillText(`${Math.round(info.maxWind)}kt`, cx + 0.8, yWind - 4.2);
+        weekCtx.fillStyle = '#ffffff';
+        weekCtx.fillText(`${Math.round(info.maxWind)}kt`, cx, yWind - 5);
+      }
+    } else {
+      // Friendly offline hint when no weather pack is loaded
+      weekCtx.fillStyle = 'rgba(147, 180, 200, 0.78)';
+      weekCtx.font = '600 11px -apple-system, sans-serif';
+      weekCtx.textAlign = 'center';
+      weekCtx.fillText('Tap Wx to load 7-day Wind, Rain & Swell forecast', w * 0.5, (yHead + yWind) * 0.5 + 3);
+    }
+
+    // 4. Bottom band: 7-day Spring/Neap Malakal Tide + Color-Coded Wave/Swell curve (yWind..yBot)
+    if (cache.tides) {
+      const yTide = (v) => yBot - 3 - ((v + 0.1) / 2.3) * (yBot - yWind - 7);
+      weekCtx.beginPath();
+      weekCtx.moveTo(0, yBot);
+      for (let i = 0; i <= 168; i++) weekCtx.lineTo((i / 168) * w, yTide(cache.tides[i]));
+      weekCtx.lineTo(w, yBot);
+      weekCtx.closePath();
+      weekCtx.fillStyle = 'rgba(56, 189, 248, 0.18)';
+      weekCtx.fill();
+
+      weekCtx.beginPath();
+      for (let i = 0; i <= 168; i++) {
+        const x = (i / 168) * w, y = yTide(cache.tides[i]);
+        if (i === 0) weekCtx.moveTo(x, y); else weekCtx.lineTo(x, y);
+      }
+      weekCtx.strokeStyle = 'rgba(125, 211, 252, 0.55)';
+      weekCtx.lineWidth = 1.1;
+      weekCtx.stroke();
+    }
+
+    if (cache.hasWx) {
+      const slotW = w / 56;
+      let maxWaveScale = 1.6;
+      for (let i = 0; i < 56; i++) {
+        const s = cache.slots[i].wx;
+        if (s && !s.land && s.waveH > maxWaveScale) maxWaveScale = s.waveH;
+      }
+      const yWv = (m) => yBot - 3 - Math.min(1, m / maxWaveScale) * (yBot - yWind - 14);
+      weekCtx.lineWidth = 2.1;
+      for (let i = 0; i < 55; i++) {
+        const s0 = cache.slots[i].wx, s1 = cache.slots[i + 1].wx;
+        if (!s0 || !s1 || s0.land || s1.land) continue;
+        const [r, g, b] = WX.waveColorRGBA((s0.waveH + s1.waveH) * 0.5);
+        weekCtx.strokeStyle = `rgb(${r},${g},${b})`;
+        weekCtx.beginPath();
+        weekCtx.moveTo((i + 0.5) * slotW, yWv(s0.waveH));
+        weekCtx.lineTo((i + 1.5) * slotW, yWv(s1.waveH));
+        weekCtx.stroke();
+      }
+      for (let d = 0; d < 7; d++) {
+        const info = cache.days[d];
+        if (!info.hasWx || info.maxWave <= 0.02) continue;
+        weekCtx.font = '700 8.5px -apple-system, sans-serif';
+        weekCtx.textAlign = 'center';
+        weekCtx.fillStyle = '#e2f4ff';
+        weekCtx.fillText(`${info.maxWave.toFixed(1)}m`, (d + 0.5) * dayW, yWind + 10);
+      }
+    }
+
+    // Subtle left-edge band tags
+    weekCtx.font = '700 7.5px -apple-system, sans-serif';
+    weekCtx.textAlign = 'left';
+    weekCtx.fillStyle = 'rgba(226, 244, 255, 0.55)';
+    weekCtx.fillText('RAIN', 3, yHead + 9);
+    weekCtx.fillText('WIND', 3, yRain + 9);
+    weekCtx.fillText(cache.hasWx ? 'WAVE/TIDE' : 'TIDE', 3, yWind + 9);
+
+    // Vertical day dividers
+    weekCtx.strokeStyle = 'rgba(148, 200, 230, 0.24)';
+    weekCtx.lineWidth = 1;
+    for (let d = 1; d < 7; d++) {
+      const x = Math.round(d * dayW) + 0.5;
+      weekCtx.beginPath(); weekCtx.moveTo(x, 0); weekCtx.lineTo(x, h); weekCtx.stroke();
+    }
+
+    // Playhead cursor line + top caret
+    const frac = Math.max(0, Math.min(1, (selUtc - startUtc) / (7 * 86400000)));
+    const cx = frac * w;
+    weekCtx.strokeStyle = '#ffffff';
+    weekCtx.lineWidth = 2;
+    weekCtx.beginPath(); weekCtx.moveTo(cx, 0); weekCtx.lineTo(cx, h); weekCtx.stroke();
+    weekCtx.fillStyle = '#38bdf8';
+    weekCtx.beginPath();
+    weekCtx.moveTo(cx, 8); weekCtx.lineTo(cx - 5, 0); weekCtx.lineTo(cx + 5, 0);
+    weekCtx.closePath(); weekCtx.fill();
+
+    // Sync 7-day slider & live readout strip
+    const wSlider = document.getElementById('weekSlider');
+    if (wSlider) wSlider.value = String(Math.max(0, Math.min(335, Math.round((selUtc - startUtc) / 1800000))));
+    const rd = document.getElementById('weekReadout');
+    if (rd) {
+      const anc = getTimelineAnchor();
+      const s = WX.isUtcCovered(selUtc) ? WX.sampleAtMerc(anc.mx, anc.my, selUtc, currentMalakalEtaMsl, 0, 0) : null;
+      if (s && s.valid) {
+        const rainTxt = s.precipMm >= 0.2 ? ` · ${s.wxIcon} ${s.precipMm.toFixed(1)}mm` : ` · ${s.wxIcon}`;
+        const wvTxt = s.land ? '' : ` · 🌊${s.waveH.toFixed(1)}m`;
+        rd.textContent = `${tapPt ? '📍' : ''}${anc.label}: 💨${Math.round(s.windKt)}kt ${compassDir(s.windFromDeg)}${wvTxt}${rainTxt}`;
+      } else {
+        rd.textContent = H ? `${anc.label} · 7-Day Tide Range (Tap Wx for weather)` : 'Tap Wx to load 7-day forecast';
+      }
+    }
+  }
+
+  function drawTideChart() {
+    const selUtc = getSelectedUtcMs();
+    const dPwt = new Date(selUtc + PWT_OFFSET_MS);
+    const hh = String(dPwt.getUTCHours()).padStart(2, '0');
+    const mm = String(dPwt.getUTCMinutes()).padStart(2, '0');
+    document.getElementById('clockLabel').textContent =
+      `${WK_DAYS[dPwt.getUTCDay()]} ${dPwt.getUTCDate()} ${WK_MONTHS[dPwt.getUTCMonth()]} · ${hh}:${mm} PWT`;
+
+    // Update live Rain/Squall chip
+    const rainInfo = computeRainChipInfo(selUtc);
+    const chip = document.getElementById('wxChip24');
+    if (chip) {
+      chip.textContent = rainInfo.shortTxt;
+      chip.className = `btn sm wxChip ${rainInfo.cls}`;
+    }
+
+    // Update tide summary line (with rain chip included when in Mini or 7d mode)
+    let tideSummaryTxt = 'Load Core Pack to start';
+    let day0Utc = null, N = 96, vals = null;
+    if (H) {
+      const [Y, M, D] = selDateStr.split('-').map(Number);
+      day0Utc = Date.UTC(Y, M - 1, D, 0, 0, 0) - PWT_OFFSET_MS;
+      vals = new Float32Array(N + 1);
+      const wc = new Float64Array(6), ws = new Float64Array(6);
+      for (let i = 0; i <= N; i++) {
+        computeWeightsAtUtcMs(day0Utc + i * 900000, wc, ws);
+        vals[i] = evalMalakalMllw(wc, ws);
+      }
+      const curIdx = Math.min(N, Math.round(selMin / 15));
+      const trend = curIdx < N && vals[curIdx + 1] > vals[curIdx] ? '▲' : '▼';
+      tideSummaryTxt = `Malakal ${vals[curIdx].toFixed(2)}m ${trend}`;
+    }
+    if (rainInfo.covered && timelineMode !== '24h') {
+      tideSummaryTxt += ` · ${rainInfo.shortTxt}`;
+    }
+    document.getElementById('tideLabel').textContent = tideSummaryTxt;
+
+    if (timelineMode === 'mini') return;
+    if (timelineMode === '7d') {
+      drawWeekTimeline();
+      return;
+    }
+
+    // --- 24h Detail Timeline (Day/Night + Rain Track + Tide Curve) ---
     const rect = tideCanvas.getBoundingClientRect();
-    const w = Math.max(100, Math.round(rect.width)), h = Math.max(36, Math.round(rect.height));
+    const w = Math.max(100, Math.round(rect.width)), h = Math.max(44, Math.round(rect.height));
     tideCanvas.width = w * dpr; tideCanvas.height = h * dpr;
     tideCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     tideCtx.clearRect(0, 0, w, h);
 
-    const [Y, M, D] = selDateStr.split('-').map(Number);
-    const day0Utc = Date.UTC(Y, M - 1, D, 0, 0, 0) - PWT_OFFSET_MS;
-    const N = 96, vals = new Float32Array(N + 1);
-    const wc = new Float64Array(6), ws = new Float64Array(6);
-    for (let i = 0; i <= N; i++) { computeWeightsAtUtcMs(day0Utc + i * 900000, wc, ws); vals[i] = evalMalakalMllw(wc, ws); }
+    if (day0Utc == null) {
+      const [Y, M, D] = selDateStr.split('-').map(Number);
+      day0Utc = Date.UTC(Y, M - 1, D, 0, 0, 0) - PWT_OFFSET_MS;
+    }
 
-    const yOf = (v) => h - 6 - ((v + 0.1) / 2.2) * (h - 14);
+    // Night shading (~00:00-06:00 and 18:15-24:00 in Palau)
+    tideCtx.fillStyle = 'rgba(2, 8, 16, 0.42)';
+    tideCtx.fillRect(0, 0, (6 / 24) * w, h);
+    tideCtx.fillRect((18.25 / 24) * w, 0, (5.75 / 24) * w, h);
+
+    // Hour gridlines
     tideCtx.strokeStyle = 'rgba(255,255,255,0.10)'; tideCtx.lineWidth = 1;
-    tideCtx.fillStyle = 'rgba(147,180,200,0.65)'; tideCtx.font = '10px sans-serif'; tideCtx.textAlign = 'left';
+    tideCtx.fillStyle = 'rgba(147,180,200,0.65)'; tideCtx.font = '9.5px sans-serif'; tideCtx.textAlign = 'left';
     for (const hr of [0, 6, 12, 18]) {
       const gx = (hr / 24) * w;
       tideCtx.beginPath(); tideCtx.moveTo(gx, 0); tideCtx.lineTo(gx, h); tideCtx.stroke();
       tideCtx.fillText(`${String(hr).padStart(2, '0')}:00`, gx + 3, h - 3);
     }
 
-    // Subtle rain bars behind tide curve when weather covers this day
+    // Integrated Rain Bars + Weather Icons along top strip
+    const anc = getTimelineAnchor();
     if (WX.isUtcCovered(day0Utc + 12 * 3600000)) {
-      const [cmX, cmY] = lonLatToMerc(134.35, 7.18);
+      let maxRainDay = 0;
       for (let hr = 0; hr < 24; hr++) {
-        const s = WX.sampleAtMerc(cmX, cmY, day0Utc + hr * 3600000, 0, 0, 0);
-        if (s && s.precipMm > 0.15) {
-          const bh = Math.min(h - 4, s.precipMm * 4.2);
-          tideCtx.fillStyle = 'rgba(56, 189, 248, 0.25)';
-          tideCtx.fillRect((hr / 24) * w, h - bh, w / 24 - 0.5, bh);
+        const s = WX.sampleAtMerc(anc.mx, anc.my, day0Utc + hr * 3600000, 0, 0, 0);
+        if (!s || !s.valid) continue;
+        const x = (hr / 24) * w;
+        const bw = Math.max(2, w / 24 - 1);
+        if (s.precipProb >= 20) {
+          const ph = Math.min(h - 18, (s.precipProb / 100) * (h - 20));
+          tideCtx.fillStyle = 'rgba(56, 189, 248, 0.10)';
+          tideCtx.fillRect(x, h - ph, bw, ph);
         }
+        if (s.precipMm >= 0.15) {
+          if (s.precipMm > maxRainDay) maxRainDay = s.precipMm;
+          const bh = Math.max(3, Math.min(h - 18, (s.precipMm / 8.0) * (h - 18)));
+          const isStorm = (s.wxCode >= 95) || s.wxIcon === '⛈' || s.precipMm >= 6.0;
+          tideCtx.fillStyle = isStorm ? 'rgba(216, 130, 255, 0.72)' : 'rgba(56, 189, 248, 0.56)';
+          tideCtx.fillRect(x, h - bh, bw, bh);
+        }
+        if (hr === 3 || hr === 9 || hr === 15 || hr === 21) {
+          tideCtx.font = '11.5px sans-serif';
+          tideCtx.textAlign = 'center';
+          tideCtx.fillText(s.wxIcon || '☀', x + bw * 0.5, 12.5);
+        }
+      }
+      if (maxRainDay >= 0.5) {
+        tideCtx.font = '700 9px sans-serif';
+        tideCtx.textAlign = 'right';
+        tideCtx.fillStyle = '#bae6fd';
+        tideCtx.fillText(`Peak ${maxRainDay.toFixed(1)}mm/h`, w - 4, 11);
       }
     }
 
-    tideCtx.beginPath(); tideCtx.moveTo(0, h);
-    for (let i = 0; i <= N; i++) tideCtx.lineTo((i / N) * w, yOf(vals[i]));
-    tideCtx.lineTo(w, h); tideCtx.closePath();
-    const grad = tideCtx.createLinearGradient(0, 0, 0, h);
-    grad.addColorStop(0, 'rgba(56, 189, 248, 0.42)'); grad.addColorStop(1, 'rgba(56, 189, 248, 0.04)');
-    tideCtx.fillStyle = grad; tideCtx.fill();
+    // Malakal Tide Curve + High/Low Peaks
+    if (vals) {
+      const yOf = (v) => h - 6 - ((v + 0.1) / 2.2) * (h - 24);
+      tideCtx.beginPath(); tideCtx.moveTo(0, h);
+      for (let i = 0; i <= N; i++) tideCtx.lineTo((i / N) * w, yOf(vals[i]));
+      tideCtx.lineTo(w, h); tideCtx.closePath();
+      const grad = tideCtx.createLinearGradient(0, 14, 0, h);
+      grad.addColorStop(0, 'rgba(56, 189, 248, 0.36)'); grad.addColorStop(1, 'rgba(56, 189, 248, 0.04)');
+      tideCtx.fillStyle = grad; tideCtx.fill();
 
-    tideCtx.beginPath();
-    for (let i = 0; i <= N; i++) { const x = (i / N) * w, y = yOf(vals[i]); if (i === 0) tideCtx.moveTo(x, y); else tideCtx.lineTo(x, y); }
-    tideCtx.strokeStyle = '#38bdf8'; tideCtx.lineWidth = 2; tideCtx.stroke();
+      tideCtx.beginPath();
+      for (let i = 0; i <= N; i++) {
+        const x = (i / N) * w, y = yOf(vals[i]);
+        if (i === 0) tideCtx.moveTo(x, y); else tideCtx.lineTo(x, y);
+      }
+      tideCtx.strokeStyle = '#38bdf8'; tideCtx.lineWidth = 2; tideCtx.stroke();
 
-    tideCtx.font = '700 9.5px sans-serif'; tideCtx.textAlign = 'center';
-    for (let i = 1; i < N; i++) {
-      const isHi = vals[i] > vals[i - 1] && vals[i] >= vals[i + 1];
-      const isLo = vals[i] < vals[i - 1] && vals[i] <= vals[i + 1];
-      if (!isHi && !isLo) continue;
-      const x = Math.max(24, Math.min(w - 24, (i / N) * w)), y = yOf(vals[i]), mins = i * 15;
-      const hhmm = `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
-      tideCtx.fillStyle = isHi ? '#fde047' : '#67e8f9';
-      tideCtx.fillText(`${vals[i].toFixed(1)}m ${hhmm}`, x, isHi ? Math.max(10, y - 4) : Math.min(h - 12, y + 10));
+      tideCtx.font = '700 9px sans-serif'; tideCtx.textAlign = 'center';
+      for (let i = 1; i < N; i++) {
+        const isHi = vals[i] > vals[i - 1] && vals[i] >= vals[i + 1];
+        const isLo = vals[i] < vals[i - 1] && vals[i] <= vals[i + 1];
+        if (!isHi && !isLo) continue;
+        const x = Math.max(24, Math.min(w - 24, (i / N) * w)), y = yOf(vals[i]), mins = i * 15;
+        const hhmm = `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
+        tideCtx.fillStyle = isHi ? '#fde047' : '#67e8f9';
+        tideCtx.fillText(`${vals[i].toFixed(1)}m ${hhmm}`, x, isHi ? Math.max(22, y - 4) : Math.min(h - 11, y + 9));
+      }
     }
 
     const cx = (selMin / 1440) * w;
     tideCtx.strokeStyle = '#ffffff'; tideCtx.lineWidth = 2;
     tideCtx.beginPath(); tideCtx.moveTo(cx, 0); tideCtx.lineTo(cx, h); tideCtx.stroke();
-
-    const curIdx = Math.min(N, Math.round(selMin / 15));
-    const trend = curIdx < N && vals[curIdx + 1] > vals[curIdx] ? '▲ Rising' : '▼ Falling';
-    document.getElementById('tideLabel').textContent = `Malakal: ${vals[curIdx].toFixed(2)}m MLLW  ${trend}`;
   }
 
   function updateGpsPill() {
@@ -1131,12 +1645,23 @@
     const [Y, M, D] = selDateStr.split('-').map(Number);
     const day0Utc = Date.UTC(Y, M - 1, D, 0, 0, 0) - PWT_OFFSET_MS;
 
+    if (wx && wx.valid) {
+      for (let hr = 0; hr < 24; hr++) {
+        const rS = WX.sampleAtMerc(tapPt.mx, tapPt.my, day0Utc + hr * 3600000, eta, 0, 0);
+        if (rS && rS.valid && rS.precipMm >= 0.15) {
+          const bh = Math.min(h - 6, (rS.precipMm / 8.0) * (h - 8));
+          sparkCtx.fillStyle = 'rgba(56, 189, 248, 0.34)';
+          sparkCtx.fillRect((hr / 24) * w, h - bh, Math.max(2, w / 24 - 1), bh);
+        }
+      }
+    }
+
     if (activeMode !== 'tides' && wx && wx.valid) {
       const vals = new Float32Array(25);
-      let maxV = activeMode === 'waves' ? 1.5 : (activeMode === 'rain' ? 6 : 20);
+      let maxV = activeMode === 'waves' ? 1.5 : 20;
       for (let i = 0; i <= 24; i++) {
         const ws = WX.sampleAtMerc(tapPt.mx, tapPt.my, day0Utc + i * 3600000, eta, 0, 0);
-        const v = !ws ? 0 : (activeMode === 'waves' ? ws.waveH : (activeMode === 'rain' ? ws.precipMm : ws.windKt));
+        const v = !ws ? 0 : (activeMode === 'waves' ? ws.waveH : ws.windKt);
         vals[i] = v;
         if (v > maxV) maxV = v;
       }
@@ -1145,13 +1670,13 @@
         const x = (i / 24) * w, y = h - 4 - (vals[i] / maxV) * (h - 10);
         if (i === 0) sparkCtx.moveTo(x, y); else sparkCtx.lineTo(x, y);
       }
-      sparkCtx.strokeStyle = activeMode === 'waves' ? '#38bdf8' : (activeMode === 'rain' ? '#a855f7' : '#facc15');
+      sparkCtx.strokeStyle = activeMode === 'waves' ? '#38bdf8' : '#facc15';
       sparkCtx.lineWidth = 2; sparkCtx.stroke();
       const cx = (selMin / 1440) * w;
       sparkCtx.strokeStyle = '#ffffff'; sparkCtx.lineWidth = 1.5;
       sparkCtx.beginPath(); sparkCtx.moveTo(cx, 0); sparkCtx.lineTo(cx, h); sparkCtx.stroke();
       sparkCtx.fillStyle = '#93b4c8'; sparkCtx.font = '9.5px sans-serif'; sparkCtx.textAlign = 'left';
-      const lbl = activeMode === 'waves' ? `24h Wave (max ${maxV.toFixed(1)}m)` : (activeMode === 'rain' ? `24h Rain (max ${maxV.toFixed(1)}mm/h)` : `24h Local Wind (max ${Math.round(maxV)}kt)`);
+      const lbl = activeMode === 'waves' ? `24h Wave (max ${maxV.toFixed(1)}m)` : `24h Local Wind (max ${Math.round(maxV)}kt)`;
       sparkCtx.fillText(lbl, 4, 10);
     } else if (H && s) {
       const [x0, y0, x1, y1] = H.mercBounds;
@@ -1332,10 +1857,17 @@
     requestAnimationFrame(animate);
 
     if (playing) {
-      if (ts - lastPlayTs > 140) {
+      if (ts - lastPlayTs > (timelineMode === '7d' ? 180 : 140)) {
         lastPlayTs = ts;
-        selMin = (selMin + 15) % 1440;
-        document.getElementById('timeSlider').value = selMin;
+        if (timelineMode === '7d') {
+          const startUtc = ensureWeekWindow(getSelectedUtcMs());
+          let nextUtc = getSelectedUtcMs() + 3600000;
+          if (nextUtc >= startUtc + 7 * 86400000) nextUtc = startUtc;
+          setMapClockFromUtcMs(nextUtc);
+        } else {
+          selMin = (selMin + 15) % 1440;
+          document.getElementById('timeSlider').value = selMin;
+        }
         onTimeChanged(false);
       }
     }
@@ -1594,8 +2126,10 @@
     }
 
     tapPt = { mx, my, lon, lat, poi: hitPoi };
+    weekCache = null;
     drawUIOverlay();
     updateTapCard();
+    drawTideChart();
   }
   mapWrap.addEventListener('pointerup', onPointerEnd);
   mapWrap.addEventListener('pointercancel', onPointerEnd);
@@ -1637,7 +2171,21 @@
   }
 
   // --- Mode Bar & Weather Modal ---
+  function setShowSqualls(on) {
+    showSqualls = !!on;
+    try { localStorage.setItem('palau_show_squalls_v1', showSqualls ? '1' : '0'); } catch (_) {}
+    const b = document.getElementById('btnSquall');
+    const lbl = document.getElementById('squallStateLbl');
+    if (b) b.classList.toggle('active', showSqualls);
+    if (lbl) lbl.textContent = showSqualls ? 'ON' : 'OFF';
+    drawHeatmap();
+  }
+
   function setActiveMode(mode) {
+    if (mode === 'rain') {
+      setShowSqualls(true);
+      mode = 'wind';
+    }
     activeMode = mode;
     document.querySelectorAll('#modeBar .modeBtn').forEach((b) => {
       b.classList.toggle('active', b.dataset.mode === mode);
@@ -1653,6 +2201,8 @@
   document.querySelectorAll('#modeBar .modeBtn').forEach((b) => {
     b.addEventListener('click', () => setActiveMode(b.dataset.mode));
   });
+  const btnSquall = document.getElementById('btnSquall');
+  if (btnSquall) btnSquall.addEventListener('click', () => setShowSqualls(!showSqualls));
 
   function renderWxModal() {
     const banner = document.getElementById('wxMetaBanner');
@@ -1763,7 +2313,9 @@
 
   document.getElementById('btnClearWx').addEventListener('click', () => {
     WX.clearPack();
+    weekStartUtcMs = null; weekCache = null;
     document.getElementById('wxStatus').textContent = 'Weather cache cleared.';
+    drawTideChart();
     updateWxBadges();
     renderWxModal();
     renderStaticLayers();
@@ -1826,21 +2378,140 @@
   });
 
   document.getElementById('btnCloseTap').addEventListener('click', () => {
-    tapPt = null; document.getElementById('tapCard').classList.remove('show'); drawUIOverlay();
+    tapPt = null; weekCache = null; document.getElementById('tapCard').classList.remove('show'); drawUIOverlay(); drawTideChart();
   });
+
+  function setTimelineMode(mode) {
+    if (!['24h', '7d', 'mini'].includes(mode)) mode = '24h';
+    timelineMode = mode;
+    if (mode !== 'mini') lastExpandedTl = mode;
+    try { localStorage.setItem('palau_timeline_mode_v1', mode); } catch (_) {}
+    const dock = document.getElementById('hudBottom');
+    if (dock) dock.dataset.tl = mode;
+    document.querySelectorAll('#tlSwitcher .tlBtn').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tl === mode);
+      if (b.dataset.tl === 'mini') b.textContent = mode === 'mini' ? '▴' : '▾';
+    });
+    const backBtn = document.getElementById('btnStepBack');
+    const fwdBtn = document.getElementById('btnStepFwd');
+    if (backBtn && fwdBtn) {
+      backBtn.textContent = mode === '7d' ? '-3h' : '-1h';
+      fwdBtn.textContent = mode === '7d' ? '+3h' : '+1h';
+    }
+    requestAnimationFrame(() => {
+      drawTideChart();
+      drawUIOverlay();
+    });
+  }
+
+  document.querySelectorAll('#tlSwitcher .tlBtn').forEach((b) => {
+    b.addEventListener('click', () => {
+      const target = b.dataset.tl;
+      if (target === 'mini' && timelineMode === 'mini') setTimelineMode(lastExpandedTl);
+      else setTimelineMode(target);
+    });
+  });
+
+  const clockAreaEl = document.getElementById('clockArea');
+  if (clockAreaEl) {
+    clockAreaEl.addEventListener('click', () => {
+      setTimelineMode(timelineMode === 'mini' ? lastExpandedTl : 'mini');
+    });
+  }
+
+  const wxChip24El = document.getElementById('wxChip24');
+  if (wxChip24El) {
+    wxChip24El.addEventListener('click', () => {
+      if (!WX.hasPack()) { renderWxModal(); wxModal.classList.add('show'); }
+      else setTimelineMode('7d');
+    });
+  }
+
+  function jumpToNow() {
+    const now = getTodayPwt();
+    selDateStr = now.dateStr; selMin = now.min;
+    weekStartUtcMs = null; weekCache = null;
+    document.getElementById('datePicker').value = selDateStr;
+    document.getElementById('timeSlider').value = selMin;
+    onTimeChanged(true);
+  }
+
+  function shiftByMs(deltaMs) {
+    const minUtc = Date.UTC(2026, 0, 1) - PWT_OFFSET_MS;
+    const maxUtc = Date.UTC(2030, 11, 31, 23, 45) - PWT_OFFSET_MS;
+    const nextUtc = Math.max(minUtc, Math.min(maxUtc, getSelectedUtcMs() + deltaMs));
+    setMapClockFromUtcMs(nextUtc);
+    onTimeChanged(true);
+  }
 
   document.getElementById('timeSlider').addEventListener('input', (e) => { selMin = Number(e.target.value); onTimeChanged(true); });
   document.getElementById('datePicker').addEventListener('change', (e) => { if (e.target.value) { selDateStr = e.target.value; onTimeChanged(true); } });
   document.getElementById('btnPlay').addEventListener('click', (e) => {
     playing = !playing; e.target.textContent = playing ? '⏸' : '▶'; e.target.classList.toggle('active', playing);
   });
-  document.getElementById('btnStepBack').addEventListener('click', () => { selMin = (selMin - 60 + 1440) % 1440; document.getElementById('timeSlider').value = selMin; onTimeChanged(true); });
-  document.getElementById('btnStepFwd').addEventListener('click', () => { selMin = (selMin + 60) % 1440; document.getElementById('timeSlider').value = selMin; onTimeChanged(true); });
-  document.getElementById('btnNow').addEventListener('click', () => {
-    const now = getTodayPwt();
-    selDateStr = now.dateStr; selMin = now.min;
-    document.getElementById('datePicker').value = selDateStr;
+  document.getElementById('btnStepBack').addEventListener('click', () => shiftByMs(timelineMode === '7d' ? -3 * 3600000 : -3600000));
+  document.getElementById('btnStepFwd').addEventListener('click', () => shiftByMs(timelineMode === '7d' ? 3 * 3600000 : 3600000));
+  document.getElementById('btnNow').addEventListener('click', jumpToNow);
+
+  const btnNow7d = document.getElementById('btnNow7d');
+  if (btnNow7d) btnNow7d.addEventListener('click', jumpToNow);
+  const btnWeekPrev = document.getElementById('btnWeekPrev');
+  if (btnWeekPrev) btnWeekPrev.addEventListener('click', () => {
+    weekStartUtcMs = ensureWeekWindow(getSelectedUtcMs()) - 7 * 86400000;
+    weekCache = null;
+    shiftByMs(-7 * 86400000);
+  });
+  const btnWeekNext = document.getElementById('btnWeekNext');
+  if (btnWeekNext) btnWeekNext.addEventListener('click', () => {
+    weekStartUtcMs = ensureWeekWindow(getSelectedUtcMs()) + 7 * 86400000;
+    weekCache = null;
+    shiftByMs(7 * 86400000);
+  });
+
+  const weekSliderEl = document.getElementById('weekSlider');
+  if (weekSliderEl) {
+    weekSliderEl.addEventListener('input', (e) => {
+      const startUtc = ensureWeekWindow(getSelectedUtcMs());
+      setMapClockFromUtcMs(startUtc + Number(e.target.value) * 1800000);
+      onTimeChanged(true);
+    });
+  }
+
+  // Direct touch/pointer scrubbing on both 24h & 7d timeline canvases
+  function attachCanvasScrub(canvas, onFrac) {
+    if (!canvas) return;
+    let activeId = null, rafId = 0, pendingFrac = 0;
+    const apply = () => { rafId = 0; onFrac(pendingFrac); };
+    const updateFromEv = (e) => {
+      const r = canvas.getBoundingClientRect();
+      if (r.width <= 0) return;
+      pendingFrac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+      if (!rafId) rafId = requestAnimationFrame(apply);
+    };
+    canvas.addEventListener('pointerdown', (e) => {
+      activeId = e.pointerId;
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+      updateFromEv(e);
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (activeId !== e.pointerId) return;
+      updateFromEv(e);
+    });
+    const end = (e) => { if (activeId === e.pointerId) activeId = null; };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+  }
+
+  attachCanvasScrub(tideCanvas, (f) => {
+    selMin = Math.max(0, Math.min(1425, Math.round((f * 1440) / 15) * 15));
     document.getElementById('timeSlider').value = selMin;
+    onTimeChanged(true);
+  });
+
+  attachCanvasScrub(weekCanvas, (f) => {
+    const startUtc = ensureWeekWindow(getSelectedUtcMs());
+    const step = Math.max(0, Math.min(335, Math.round(f * 335)));
+    setMapClockFromUtcMs(startUtc + step * 1800000);
     onTimeChanged(true);
   });
 
@@ -2252,6 +2923,27 @@
       navigator.serviceWorker.register('./sw.js').catch(() => {});
     }
 
+    // Load precomputed Mac 2D Navier-Stokes Wind CFD Atlas (offline-cached)
+    try {
+      const resp = await fetch('./palau_wind_atlas.bin.gz');
+      if (resp.ok) {
+        let buf;
+        if (typeof DecompressionStream === 'function' && resp.body) {
+          buf = await new Response(resp.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+        } else {
+          buf = await resp.arrayBuffer();
+        }
+        if (WX && WX.loadWindAtlasBuffer) {
+          WX.loadWindAtlasBuffer(buf);
+          weekCache = null;
+        }
+      }
+    } catch (err) {
+      console.warn('Wind CFD atlas load skipped:', err);
+    }
+
+    setShowSqualls(showSqualls);
+    setTimelineMode(timelineMode);
     updateActiveHarmonicWeights();
     renderStaticLayers();
     drawTideChart();
@@ -2260,24 +2952,4 @@
 
   boot();
 })();
-
-  // Load precomputed Mac 2D Navier-Stokes Wind CFD Atlas (~1.5 MB gzipped, offline-cached)
-  (async () => {
-    try {
-      const resp = await fetch('./palau_wind_atlas.bin.gz');
-      if (!resp.ok) return;
-      let buf;
-      if (typeof DecompressionStream === 'function' && resp.body) {
-        buf = await new Response(resp.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-      } else {
-        buf = await resp.arrayBuffer();
-      }
-      if (window.PalauWeather && window.PalauWeather.loadWindAtlasBuffer) {
-        window.PalauWeather.loadWindAtlasBuffer(buf);
-        if (typeof renderStaticLayers === 'function') renderStaticLayers();
-      }
-    } catch (err) {
-      console.warn('Wind CFD atlas load skipped:', err);
-    }
-  })();
 

@@ -98,7 +98,7 @@
     font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px;
     color: var(--muted); margin: 2px 0 6px;
   }
-  #modeBar { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #modeBar { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
   .modeBtn {
     background: rgba(255,255,255,0.07); color: var(--text); border: 1px solid var(--border);
     border-radius: 9px; padding: 10px 8px; font-size: 13px; font-weight: 700; cursor: pointer;
@@ -204,7 +204,7 @@
   .driftVal { font-size: 12px; font-weight: 800; margin-top: 1px; }
   #driftTip { font-size: 11.5px; color: var(--good); background: rgba(52,211,153,0.12); border: 1px solid rgba(52,211,153,0.35); border-radius: 8px; padding: 6px 8px; margin-top: 7px; }
 
-  /* Collapsible Bottom Tide & Time Dock */
+  /* Switchable Bottom Timeline Dock (24h | 7d Windy | Mini) */
   #hudBottom {
     position: fixed; left: 8px; right: 8px; bottom: calc(var(--safe-b) + 6px);
     max-width: 680px; margin: 0 auto;
@@ -214,16 +214,44 @@
   }
   .timeRow { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .timeBtns { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
-  #clockArea { flex: 1; min-width: 0; text-align: right; cursor: pointer; padding: 2px 2px; }
-  .clockDisp { font-size: 12.5px; font-weight: 800; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #clockArea { flex: 1; min-width: 0; text-align: center; cursor: pointer; padding: 1px 2px; }
+  .clockDisp { font-size: 12px; font-weight: 800; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .tideSummary { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tlSeg {
+    display: inline-flex; align-items: center; flex-shrink: 0;
+    background: rgba(255,255,255,0.06); border: 1px solid var(--border);
+    border-radius: 9px; padding: 2px; gap: 2px;
+  }
+  .tlBtn {
+    background: transparent; color: var(--muted); border: none; border-radius: 7px;
+    padding: 4px 7px; min-height: 28px; font-size: 11px; font-weight: 800; cursor: pointer;
+    font-family: inherit;
+  }
+  .tlBtn.active { background: var(--accent); color: #04131f; }
   #dockBody { margin-top: 5px; }
-  #hudBottom.collapsed #dockBody { display: none; }
-  #tideWrap { position: relative; width: 100%; height: 46px; margin: 2px 0; }
-  #tideCanvas { width: 100%; height: 100%; display: block; border-radius: 8px; background: rgba(0,0,0,0.25); }
-  #timeSlider { width: 100%; margin: 4px 0 4px; accent-color: var(--accent); height: 26px; }
-  .dateRow { display: flex; align-items: center; gap: 6px; }
-  #datePicker { flex: 1; min-width: 0; min-height: 34px; padding: 4px 8px; font-size: 14px; }
+  #hudBottom[data-tl="mini"] #dockBody { display: none; }
+  #hudBottom[data-tl="24h"] #dock7d { display: none; }
+  #hudBottom[data-tl="7d"] #dock24 { display: none; }
+  #tideWrap { position: relative; width: 100%; height: 60px; margin: 2px 0; touch-action: none; }
+  #tideCanvas { width: 100%; height: 100%; display: block; border-radius: 8px; background: rgba(0,0,0,0.28); cursor: ew-resize; }
+  #timeSlider { width: 100%; margin: 4px 0 4px; accent-color: var(--accent); height: 24px; }
+  .dateRow { display: flex; align-items: center; gap: 5px; }
+  #datePicker { flex: 1; min-width: 116px; min-height: 32px; padding: 3px 7px; font-size: 13.5px; }
+  .wxChip {
+    font-size: 11px; font-weight: 700; padding: 4px 8px; min-height: 32px;
+    background: rgba(56,189,248,0.12); border-color: rgba(56,189,248,0.35); color: #e0f2fe;
+    max-width: 44%; overflow: hidden; text-overflow: ellipsis;
+  }
+  .wxChip.rain { background: rgba(56,189,248,0.25); border-color: rgba(56,189,248,0.65); color: #bae6fd; }
+  .wxChip.storm { background: rgba(192,132,252,0.28); border-color: rgba(251,191,36,0.75); color: #fde68a; }
+  #weekWrap { position: relative; width: 100%; height: 118px; margin: 2px 0; touch-action: none; }
+  #weekCanvas { width: 100%; height: 100%; display: block; border-radius: 9px; background: rgba(3,12,20,0.72); cursor: ew-resize; }
+  #weekSlider { width: 100%; margin: 4px 0 3px; accent-color: var(--accent); height: 22px; }
+  .weekFooter { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .weekReadout {
+    flex: 1; min-width: 0; text-align: right; font-size: 11px; font-weight: 700;
+    color: #d6ecf8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
 
   /* Modals -> Bottom sheets on mobile, centered dialogs on desktop */
   .modalBackdrop {
@@ -305,7 +333,14 @@
     <button class="modeBtn active" data-mode="tides">🌊 Tide</button>
     <button class="modeBtn" data-mode="wind">💨 Wind</button>
     <button class="modeBtn" data-mode="waves">〰 Wave</button>
-    <button class="modeBtn" data-mode="rain">🌧 Rain</button>
+  </div>
+  <div class="popTitle" style="margin-top:9px;">Squall Overlay</div>
+  <button id="btnSquall" class="btn active" style="width:100%;justify-content:space-between;">
+    <span>🌦 Rain &amp; Squalls</span>
+    <span id="squallStateLbl" style="font-size:11px;opacity:0.9;">ON</span>
+  </button>
+  <div style="font-size:10.5px;color:var(--muted);margin-top:4px;line-height:1.3;">
+    Subtle translucent showers &amp; storm tint over Tide/Wind/Wave. Full rain timing is in the timeline below.
   </div>
 </div>
 
@@ -345,7 +380,7 @@
     <button id="btnPacks" class="btn">📦 Offline Map Packs</button>
   </div>
   <div class="popFooter">
-    <span id="appVerText">v11 · Dec 23 12:18</span>
+    <span id="appVerText">v12 · Dec 23 13:17</span>
     <button id="btnCheckUpdate" class="btn sm" style="min-height:26px;padding:2px 8px;font-size:11px;">↻ Update</button>
   </div>
 </div>
@@ -440,26 +475,45 @@
   </div>
 </div>
 
-<!-- Collapsible Bottom Tide & Time Dock -->
-<div id="hudBottom">
+<!-- Switchable Bottom Timeline Dock (24h | 7d Windy | Mini) -->
+<div id="hudBottom" data-tl="24h">
   <div class="timeRow">
     <div class="timeBtns">
       <button id="btnPlay" class="btn sm">▶</button>
       <button id="btnStepBack" class="btn sm">-1h</button>
       <button id="btnStepFwd" class="btn sm">+1h</button>
     </div>
-    <div id="clockArea" title="Tap to expand/collapse tide chart">
-      <div id="clockLabel" class="clockDisp">2026-12-20 09:00 PWT</div>
+    <div id="clockArea" title="Tap to minimize/expand timeline">
+      <div id="clockLabel" class="clockDisp">2026-12-23 09:00 PWT</div>
       <div id="tideLabel" class="tideSummary">Load Core Pack to start</div>
     </div>
-    <button id="btnDockToggle" class="btn sm" title="Collapse/Expand">▾</button>
+    <div class="tlSeg" id="tlSwitcher" role="tablist" aria-label="Timeline Mode">
+      <button class="tlBtn active" data-tl="24h">24h</button>
+      <button class="tlBtn" data-tl="7d">7d</button>
+      <button class="tlBtn" data-tl="mini" title="Mini bar">▾</button>
+    </div>
   </div>
   <div id="dockBody">
-    <div id="tideWrap"><canvas id="tideCanvas"></canvas></div>
-    <input id="timeSlider" type="range" min="0" max="1425" step="15" value="540" />
-    <div class="dateRow">
-      <input id="datePicker" type="date" min="2026-01-01" max="2030-12-31" />
-      <button id="btnNow" class="btn sm">Now</button>
+    <div id="dock24">
+      <div id="tideWrap"><canvas id="tideCanvas"></canvas></div>
+      <input id="timeSlider" type="range" min="0" max="1425" step="15" value="540" />
+      <div class="dateRow">
+        <input id="datePicker" type="date" min="2026-01-01" max="2030-12-31" />
+        <button id="wxChip24" class="btn sm wxChip" title="Tap for 7-day overview">☀ —</button>
+        <button id="btnNow" class="btn sm">Now</button>
+      </div>
+    </div>
+    <div id="dock7d">
+      <div id="weekWrap"><canvas id="weekCanvas"></canvas></div>
+      <input id="weekSlider" type="range" min="0" max="335" step="1" value="0" />
+      <div class="weekFooter">
+        <div style="display:flex;gap:4px;flex-shrink:0;">
+          <button id="btnWeekPrev" class="btn sm" title="Previous 7 days">◀</button>
+          <button id="btnNow7d" class="btn sm">Now</button>
+          <button id="btnWeekNext" class="btn sm" title="Next 7 days">▶</button>
+        </div>
+        <div id="weekReadout" class="weekReadout">Drag timeline to scrub 7-day forecast</div>
+      </div>
     </div>
   </div>
 </div>
@@ -638,7 +692,7 @@
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closePops(); });
 
   // Sync top Mode button label + auto-close dropdown
-  const modeNames = { tides: 'Tide', wind: 'Wind', waves: 'Wave', rain: 'Rain' };
+  const modeNames = { tides: 'Tide', wind: 'Wind', waves: 'Wave' };
   const modeLbl = document.getElementById('modeMenuLbl');
   function syncModeLabel() {
     const cur = document.querySelector('#modeBar .modeBtn.active');
@@ -665,24 +719,14 @@
     btnTools.classList.toggle('hasActive', btnRoute.classList.contains('active'));
   }).observe(btnRoute, { attributes: true, attributeFilter: ['class'] });
 
-  // Collapsible Bottom Dock
+  // Sync Bottom Dock height CSS variable automatically across 24h / 7d / Mini modes
   const hudBottom = document.getElementById('hudBottom');
-  const btnDock = document.getElementById('btnDockToggle');
   function syncDockHeight() {
     const h = Math.round(hudBottom.getBoundingClientRect().height);
     document.documentElement.style.setProperty('--hud-bot-h', h + 'px');
     window.dispatchEvent(new Event('palau:hud-resize'));
   }
-  function setDockCollapsed(collapsed) {
-    hudBottom.classList.toggle('collapsed', collapsed);
-    btnDock.textContent = collapsed ? '▴' : '▾';
-    try { localStorage.setItem('palau_dock_collapsed', collapsed ? '1' : '0'); } catch (_) {}
-    requestAnimationFrame(syncDockHeight);
-  }
-  btnDock.addEventListener('click', () => setDockCollapsed(!hudBottom.classList.contains('collapsed')));
-  document.getElementById('clockArea').addEventListener('click', () => setDockCollapsed(!hudBottom.classList.contains('collapsed')));
-  if (localStorage.getItem('palau_dock_collapsed') === '1') setDockCollapsed(true);
-  else requestAnimationFrame(syncDockHeight);
+  requestAnimationFrame(syncDockHeight);
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(syncDockHeight).observe(hudBottom);
 
   // Minimize/Expand Route Planner while drawing waypoints
