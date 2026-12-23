@@ -95,6 +95,7 @@
   const pMx = new Float64Array(N_PARTICLES), pMy = new Float64Array(N_PARTICLES);
   const pAge = new Int16Array(N_PARTICLES);
 
+  const mapWrap     = document.getElementById('mapWrap');
   const baseCanvas  = document.getElementById('baseCanvas');
   const heatCanvas  = document.getElementById('heatCanvas');
   const flowCanvas  = document.getElementById('flowCanvas');
@@ -536,10 +537,28 @@
 
   const heatOff = document.createElement('canvas');
   const heatOffCtx = heatOff.getContext('2d');
+  let heatBounds = null;
+
+  function drawHeatmapFast() {
+    heatCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    heatCtx.clearRect(0, 0, cssW, cssH);
+    if (!showHeat || !heatBounds || heatOff.width <= 0) return;
+    const [sx0, sy0] = mercToScreen(heatBounds[0], heatBounds[3]);
+    const [sx1, sy1] = mercToScreen(heatBounds[2], heatBounds[1]);
+    heatCtx.imageSmoothingEnabled = true;
+    heatCtx.drawImage(heatOff, sx0, sy0, sx1 - sx0, sy1 - sy0);
+  }
+
   function drawHeatmap() {
     heatCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     heatCtx.clearRect(0, 0, cssW, cssH);
-    if (!showHeat) return;
+    if (!showHeat) { heatBounds = null; return; }
+    const curBounds = [
+      view.cx - cssW * 0.5 * view.mpp,
+      view.cy - cssH * 0.5 * view.mpp,
+      view.cx + cssW * 0.5 * view.mpp,
+      view.cy + cssH * 0.5 * view.mpp,
+    ];
 
     const utcMs = getSelectedUtcMs();
 
@@ -580,6 +599,7 @@
         }
       }
       heatOffCtx.putImageData(img, 0, 0);
+      heatBounds = curBounds;
       heatCtx.imageSmoothingEnabled = true;
       heatCtx.drawImage(heatOff, 0, 0, cssW, cssH);
       return;
@@ -623,6 +643,7 @@
       }
     }
     heatOffCtx.putImageData(img, 0, 0);
+    heatBounds = curBounds;
     heatCtx.imageSmoothingEnabled = true;
     heatCtx.drawImage(heatOff, 0, 0, cssW, cssH);
   }
@@ -908,7 +929,7 @@
   }
 
   function resize() {
-    cssW = window.innerWidth; cssH = window.innerHeight;
+    cssW = mapWrap.clientWidth || window.innerWidth; cssH = mapWrap.clientHeight || window.innerHeight;
     dpr = Math.min(window.devicePixelRatio || 1, 2);
     for (const c of [baseCanvas, heatCanvas, flowCanvas, uiCanvas]) {
       c.width = Math.round(cssW * dpr); c.height = Math.round(cssH * dpr);
@@ -1420,57 +1441,138 @@
     view.cy = Math.max(y0, Math.min(y1, view.cy));
   }
 
-  const mapWrap = document.getElementById('mapWrap');
   const pointers = new Map();
-  let dragMoved = false, lastDragX = 0, lastDragY = 0, lastPinchDist = 0;
+  let dragMoved = false, hadMultiTouch = false;
+  let downX = 0, downY = 0, lastDragX = 0, lastDragY = 0;
+  let pinch = null;
+  let fastRaf = 0, settleTimer = 0;
+
+  function pointerPos(e) {
+    const r = mapWrap.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  function scheduleFastRender(withSettle = false) {
+    if (!fastRaf) {
+      fastRaf = requestAnimationFrame(() => {
+        fastRaf = 0;
+        drawBasemap();
+        drawHeatmapFast();
+        drawUIOverlay();
+        flowCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        flowCtx.clearRect(0, 0, cssW, cssH);
+      });
+    }
+    if (withSettle) {
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => { settleTimer = 0; renderStaticLayers(); }, 120);
+    }
+  }
+
+  function startPinch() {
+    const pts = [...pointers.values()];
+    if (pts.length !== 2) { pinch = null; return; }
+    const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    const midX = (pts[0].x + pts[1].x) * 0.5;
+    const midY = (pts[0].y + pts[1].y) * 0.5;
+    const [anchorMx, anchorMy] = screenToMerc(midX, midY);
+    pinch = { startDist: Math.max(10, dist), startMpp: view.mpp, anchorMx, anchorMy };
+    dragMoved = true;
+    hadMultiTouch = true;
+    gpsFollow = false;
+    document.getElementById('btnFollow').classList.remove('good');
+  }
+
+  // Block native iOS Safari gesture zoom on the map container
+  for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) {
+    mapWrap.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+  }
 
   mapWrap.addEventListener('pointerdown', (e) => {
-    mapWrap.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    dragMoved = false;
+    try { mapWrap.setPointerCapture(e.pointerId); } catch (_) {}
+    const pos = pointerPos(e);
+    pointers.set(e.pointerId, pos);
+    clearTimeout(settleTimer);
     if (pointers.size === 1) {
-      lastDragX = e.clientX; lastDragY = e.clientY;
+      dragMoved = false;
+      hadMultiTouch = false;
+      pinch = null;
+      downX = lastDragX = pos.x;
+      downY = lastDragY = pos.y;
     } else if (pointers.size === 2) {
-      const pts = [...pointers.values()];
-      lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      startPinch();
+    } else {
+      hadMultiTouch = true;
+      pinch = null;
     }
   });
 
   mapWrap.addEventListener('pointermove', (e) => {
     if (!pointers.has(e.pointerId)) return;
-    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const pos = pointerPos(e);
+    pointers.set(e.pointerId, pos);
+
     if (pointers.size === 1) {
-      const dx = e.clientX - lastDragX, dy = e.clientY - lastDragY;
-      if (Math.hypot(dx, dy) > 4) dragMoved = true;
-      lastDragX = e.clientX; lastDragY = e.clientY;
+      if (!dragMoved && Math.hypot(pos.x - downX, pos.y - downY) > 6) {
+        dragMoved = true;
+      }
       if (dragMoved) {
+        const dx = pos.x - lastDragX, dy = pos.y - lastDragY;
+        lastDragX = pos.x; lastDragY = pos.y;
         gpsFollow = false; document.getElementById('btnFollow').classList.remove('good');
         view.cx -= dx * view.mpp; view.cy += dy * view.mpp;
-        clampView(); renderStaticLayers();
+        clampView();
+        scheduleFastRender(false);
       }
     } else if (pointers.size === 2) {
-      dragMoved = true;
+      if (!pinch) startPinch();
       const pts = [...pointers.values()];
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
-      const midX = (pts[0].x + pts[1].x) * 0.5, midY = (pts[0].y + pts[1].y) * 0.5;
-      if (lastPinchDist > 5 && dist > 5) {
-        const [mxBefore, myBefore] = screenToMerc(midX, midY);
-        view.mpp *= lastPinchDist / dist;
+      const midX = (pts[0].x + pts[1].x) * 0.5;
+      const midY = (pts[0].y + pts[1].y) * 0.5;
+      if (dist > 8 && pinch) {
+        view.mpp = Math.max(0.35, Math.min(260, pinch.startMpp * (pinch.startDist / dist)));
+        view.cx = pinch.anchorMx - (midX - cssW * 0.5) * view.mpp;
+        view.cy = pinch.anchorMy + (midY - cssH * 0.5) * view.mpp;
         clampView();
-        view.cx = mxBefore - (midX - cssW * 0.5) * view.mpp;
-        view.cy = myBefore + (midY - cssH * 0.5) * view.mpp;
-        clampView(); renderStaticLayers();
+        scheduleFastRender(false);
       }
-      lastPinchDist = dist;
     }
   });
 
   function onPointerEnd(e) {
-    const wasSingle = pointers.size === 1;
+    if (!pointers.has(e.pointerId)) return;
+    const prevSize = pointers.size;
+    const endPos = pointerPos(e);
     pointers.delete(e.pointerId);
-    if (!wasSingle || dragMoved) return;
 
-    const sx = e.clientX, sy = e.clientY;
+    if (pointers.size === 2) {
+      startPinch();
+      return;
+    }
+    if (pointers.size === 1) {
+      // Hand off cleanly to the remaining finger with ZERO jump
+      pinch = null;
+      const rem = pointers.values().next().value;
+      downX = lastDragX = rem.x;
+      downY = lastDragY = rem.y;
+      dragMoved = true;
+      return;
+    }
+
+    // All fingers lifted
+    const wasTap = prevSize === 1 && !dragMoved && !hadMultiTouch;
+    pinch = null;
+    hadMultiTouch = false;
+
+    if (!wasTap) {
+      if (fastRaf) { cancelAnimationFrame(fastRaf); fastRaf = 0; }
+      clearTimeout(settleTimer);
+      renderStaticLayers();
+      return;
+    }
+
+    const sx = endPos.x, sy = endPos.y;
     // Check hazard badge click first
     for (const h of renderedHazards) {
       if (Math.hypot(h.sx - sx, h.sy - sy) < 18) { selectHazard(h.idx); return; }
@@ -1497,15 +1599,20 @@
   }
   mapWrap.addEventListener('pointerup', onPointerEnd);
   mapWrap.addEventListener('pointercancel', onPointerEnd);
+  mapWrap.addEventListener('lostpointercapture', onPointerEnd);
 
   mapWrap.addEventListener('wheel', (e) => {
     e.preventDefault();
-    const [mxBefore, myBefore] = screenToMerc(e.clientX, e.clientY);
-    view.mpp *= e.deltaY > 0 ? 1.15 : 0.87;
+    const pos = pointerPos(e);
+    const [mxBefore, myBefore] = screenToMerc(pos.x, pos.y);
+    const dy = Math.max(-120, Math.min(120, e.deltaY));
+    const scale = Math.exp(dy * (e.ctrlKey ? 0.01 : 0.0022));
+    view.mpp = Math.max(0.35, Math.min(260, view.mpp * scale));
+    view.cx = mxBefore - (pos.x - cssW * 0.5) * view.mpp;
+    view.cy = myBefore + (pos.y - cssH * 0.5) * view.mpp;
     clampView();
-    view.cx = mxBefore - (e.clientX - cssW * 0.5) * view.mpp;
-    view.cy = myBefore + (e.clientY - cssH * 0.5) * view.mpp;
-    clampView(); renderStaticLayers();
+    gpsFollow = false; document.getElementById('btnFollow').classList.remove('good');
+    scheduleFastRender(true);
   }, { passive: false });
 
   function jumpPreset(key) {
