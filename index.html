@@ -110,6 +110,11 @@
   .popRow { display: flex; gap: 6px; }
   .popRow .btn { flex: 1; }
   .popStack { display: flex; flex-direction: column; gap: 6px; }
+  .popFooter {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--border);
+    font-size: 11px; color: var(--muted);
+  }
   .popStack .btn { width: 100%; justify-content: flex-start; padding: 9px 11px; font-size: 13.5px; }
 
   /* Compact Legend (Right Edge) */
@@ -338,6 +343,10 @@
     <button id="btnRoute" class="btn">🧭 Route Planner</button>
     <button id="btnPins" class="btn">📍 Pins, GPX & KML</button>
     <button id="btnPacks" class="btn">📦 Offline Map Packs</button>
+  </div>
+  <div class="popFooter">
+    <span id="appVerText">v10 · Dec 23 11:49</span>
+    <button id="btnCheckUpdate" class="btn sm" style="min-height:26px;padding:2px 8px;font-size:11px;">↻ Update</button>
   </div>
 </div>
 
@@ -683,6 +692,39 @@
     const mini = routePanel.classList.toggle('mini');
     btnRouteMini.textContent = mini ? '▾' : '▴';
   });
+
+  // Manual Service Worker update check from ☰ menu
+  const btnUpd = document.getElementById('btnCheckUpdate');
+  if (btnUpd) {
+    btnUpd.addEventListener('click', async () => {
+      if (!('serviceWorker' in navigator)) { btnUpd.textContent = 'No SW'; return; }
+      const orig = '↻ Update';
+      btnUpd.textContent = 'Checking…';
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (!reg) { btnUpd.textContent = 'No SW'; setTimeout(() => { btnUpd.textContent = orig; }, 2000); return; }
+        let reloaded = false;
+        const doReload = () => { if (!reloaded) { reloaded = true; location.reload(); } };
+        navigator.serviceWorker.addEventListener('controllerchange', doReload, { once: true });
+        await reg.update();
+        const nw = reg.installing || reg.waiting;
+        if (nw) {
+          btnUpd.textContent = 'Updating…';
+          if (nw.state === 'activated') { doReload(); return; }
+          nw.addEventListener('statechange', () => {
+            if (nw.state === 'activated' || nw.state === 'installed') doReload();
+          });
+          setTimeout(doReload, 4000);
+        } else {
+          btnUpd.textContent = 'Up to date';
+          setTimeout(() => { btnUpd.textContent = orig; }, 2200);
+        }
+      } catch (_) {
+        btnUpd.textContent = 'Offline';
+        setTimeout(() => { btnUpd.textContent = orig; }, 2200);
+      }
+    });
+  }
 })();
 </script>
 </body>
