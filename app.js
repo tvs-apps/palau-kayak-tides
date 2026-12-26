@@ -41,6 +41,7 @@
 
   // Core tidal model state
   let H = null, depthU8 = null, uvQ = null, etaPlanes = null, reefImg = null;
+  let pagedCore = null, coreLoadGen = 0, tileRedrawTimer = 0;
   const sqrtLUT = new Float32Array(255);
   for (let i = 0; i < 255; i++) { const s = (i - 127) / 127.0; sqrtLUT[i] = Math.sign(s) * s * s; }
 
@@ -195,39 +196,178 @@
   }
 
   // --- Pack Loaders ---
+  function scheduleTileRedraw() {
+    if (tileRedrawTimer) return;
+    tileRedrawTimer = setTimeout(() => {
+      tileRedrawTimer = 0;
+      drawHeatmap();
+      if (tapPt) updateTapCard();
+    }, 60);
+  }
+
+  function requestPagedTile(pc, key) {
+    if (!pc || !pc.index.has(key)) return;
+    if (pc.cache.has(key)) {
+      const v = pc.cache.get(key);
+      pc.cache.delete(key);
+      pc.cache.set(key, v);
+      return;
+    }
+    if (pc.inflight.has(key)) return;
+    const entry = pc.index.get(key);
+    const gen = pc.gen;
+    const prom = (async () => {
+      try {
+        const blob = pc.file.slice(entry.off, entry.off + entry.len);
+        let buf;
+        if (pc.codec === 'gzip') {
+          const ds = new DecompressionStream('gzip');
+          buf = await new Response(blob.stream().pipeThrough(ds)).arrayBuffer();
+        } else {
+          buf = await blob.arrayBuffer();
+        }
+        if (!pagedCore || pagedCore.gen !== gen) return;
+        pc.cache.set(key, { u8: new Uint8Array(buf), i8: new Int8Array(buf) });
+        while (pc.cache.size > pc.maxTiles) {
+          const oldest = pc.cache.keys().next().value;
+          pc.cache.delete(oldest);
+        }
+        scheduleTileRedraw();
+      } catch (err) {
+        console.warn('Tile load failed:', key, err);
+      } finally {
+        pc.inflight.delete(key);
+      }
+    })();
+    pc.inflight.set(key, prom);
+  }
+
+  function prefetchVisibleTiles() {
+    if (!pagedCore || !H) return;
+    const [x0, y0, x1, y1] = H.mercBounds;
+    const vx0 = view.cx - cssW * 0.5 * view.mpp;
+    const vx1 = view.cx + cssW * 0.5 * view.mpp;
+    const vy0 = view.cy - cssH * 0.5 * view.mpp;
+    const vy1 = view.cy + cssH * 0.5 * view.mpp;
+    const c0 = Math.max(0, Math.floor((vx0 - x0) / (x1 - x0) * H.nx));
+    const c1 = Math.min(H.nx - 1, Math.floor((vx1 - x0) / (x1 - x0) * H.nx));
+    const r0 = Math.max(0, Math.floor((y1 - vy1) / (y1 - y0) * H.ny));
+    const r1 = Math.min(H.ny - 1, Math.floor((y1 - vy0) / (y1 - y0) * H.ny));
+    if (c0 > c1 || r0 > r1) return;
+    const ts = pagedCore.tileSize;
+    const tx0 = (c0 / ts) | 0, tx1 = (c1 / ts) | 0;
+    const ty0 = (r0 / ts) | 0, ty1 = (r1 / ts) | 0;
+    const keys = [];
+    for (let ty = ty0; ty <= ty1; ty++) {
+      for (let tx = tx0; tx <= tx1; tx++) {
+        const key = ty * pagedCore.tilesX + tx;
+        if (pagedCore.index.has(key)) keys.push(key);
+      }
+    }
+    if (keys.length > 0 && keys.length <= pagedCore.maxTiles) {
+      for (let i = 0; i < keys.length; i++) requestPagedTile(pagedCore, keys[i]);
+    }
+  }
+
+  function prefetchTileAtMerc(mx, my) {
+    if (!pagedCore || !H) return;
+    const [x0, y0, x1, y1] = H.mercBounds;
+    const col = ((mx - x0) / (x1 - x0) * H.nx) | 0;
+    const row = ((y1 - my) / (y1 - y0) * H.ny) | 0;
+    if (col < 0 || col >= H.nx || row < 0 || row >= H.ny) return;
+    const ts = pagedCore.tileSize;
+    const key = ((row / ts) | 0) * pagedCore.tilesX + ((col / ts) | 0);
+    requestPagedTile(pagedCore, key);
+  }
+
   async function loadCorePPack(file, pinned) {
     const headBuf = await file.slice(0, 12).arrayBuffer();
     const magic = new TextDecoder().decode(new Uint8Array(headBuf, 0, 8));
-    if (magic !== 'PPACK001') throw new Error('Not a valid .ppack core file');
+    if (magic !== 'PPACK001' && magic !== 'PPACK002') throw new Error('Not a valid .ppack core file');
     const metaLen = new DataView(headBuf).getUint32(8, true);
     const meta = JSON.parse(new TextDecoder().decode(await file.slice(12, 12 + metaLen).arrayBuffer()));
-    const flowStart = 12 + metaLen;
-    const flowBlob = file.slice(flowStart, flowStart + meta.flowGzipLen);
-    const reefBlob = file.slice(flowStart + meta.flowGzipLen, flowStart + meta.flowGzipLen + meta.reefJpgLen, 'image/jpeg');
 
-    const ds = new DecompressionStream('gzip');
-    const [rawBuf, bmp] = await Promise.all([
-      new Response(flowBlob.stream().pipeThrough(ds)).arrayBuffer(),
-      createImageBitmap(reefBlob),
-    ]);
-    reefImg = bmp;
+    if (magic === 'PPACK001') {
+      const flowStart = 12 + metaLen;
+      const flowBlob = file.slice(flowStart, flowStart + meta.flowGzipLen);
+      const reefBlob = file.slice(flowStart + meta.flowGzipLen, flowStart + meta.flowGzipLen + meta.reefJpgLen, 'image/jpeg');
 
-    const dv = new DataView(rawBuf);
-    const hdrLen = dv.getUint32(0, true);
-    H = JSON.parse(new TextDecoder().decode(new Uint8Array(rawBuf, 4, hdrLen)));
-    let off = 4 + hdrLen;
-    const nCells = H.nx * H.ny;
-    depthU8 = new Uint8Array(rawBuf, off, nCells); off += nCells;
-    uvQ = new Int8Array(rawBuf, off, 26 * nCells); off += 26 * nCells;
-    etaPlanes = new Float32Array(rawBuf, off, 13 * H.nx_e * H.ny_e);
+      const ds = new DecompressionStream('gzip');
+      const [rawBuf, bmp] = await Promise.all([
+        new Response(flowBlob.stream().pipeThrough(ds)).arrayBuffer(),
+        createImageBitmap(reefBlob),
+      ]);
+      reefImg = bmp;
 
-    // Build 150m terrain & barrier-reef grid for localized wind/wave micro-physics!
-    WX.initTerrainFromCore(H, depthU8);
+      const dv = new DataView(rawBuf);
+      const hdrLen = dv.getUint32(0, true);
+      H = JSON.parse(new TextDecoder().decode(new Uint8Array(rawBuf, 4, hdrLen)));
+      let off = 4 + hdrLen;
+      const nCells = H.nx * H.ny;
+      depthU8 = new Uint8Array(rawBuf, off, nCells); off += nCells;
+      uvQ = new Int8Array(rawBuf, off, 26 * nCells); off += 26 * nCells;
+      etaPlanes = new Float32Array(rawBuf, off, 13 * H.nx_e * H.ny_e);
+      pagedCore = null;
+      coreLoadGen++;
+
+      WX.initTerrainFromCore(H, depthU8);
+    } else {
+      const ovBlob = file.slice(meta.overviewOffset, meta.overviewOffset + meta.overviewLen);
+      const reefBlob = file.slice(meta.reefOffset, meta.reefOffset + meta.reefLen, 'image/jpeg');
+      const idxBlob = file.slice(meta.indexOffset, meta.indexOffset + meta.indexLen);
+
+      const [ovBuf, bmp, idxBuf] = await Promise.all([
+        ovBlob.arrayBuffer(),
+        createImageBitmap(reefBlob),
+        idxBlob.arrayBuffer(),
+      ]);
+      reefImg = bmp;
+      H = meta;
+
+      const ovN = H.ovNx * H.ovNy;
+      const ovDepthU8 = new Uint8Array(ovBuf, 0, ovN);
+      const ovUvI8 = new Int8Array(ovBuf, ovN, ovN * 26);
+      etaPlanes = new Float32Array(ovBuf, H.etaRelOffset, 13 * H.nx_e * H.ny_e);
+
+      const idxDv = new DataView(idxBuf);
+      const tileIndex = new Map();
+      const tCount = H.tileCount || ((idxBuf.byteLength / 12) | 0);
+      for (let i = 0; i < tCount; i++) {
+        const key = idxDv.getUint32(i * 12, true);
+        const off = idxDv.getUint32(i * 12 + 4, true);
+        const len = idxDv.getUint32(i * 12 + 8, true);
+        tileIndex.set(key, { off, len });
+      }
+
+      depthU8 = null;
+      uvQ = null;
+      pagedCore = {
+        file,
+        tileSize: H.tileSize,
+        tilesX: H.tilesX,
+        tilesY: H.tilesY,
+        ovFactor: H.ovFactor,
+        ovNx: H.ovNx,
+        ovNy: H.ovNy,
+        ovDepthU8,
+        ovUvI8,
+        codec: H.tileCodec || 'raw',
+        index: tileIndex,
+        cache: new Map(),
+        inflight: new Map(),
+        maxTiles: 28,
+        gen: ++coreLoadGen,
+      };
+
+      WX.initTerrainFromCore({ ...H, nx: H.ovNx, ny: H.ovNy }, ovDepthU8);
+    }
 
     loadedPacks.set(file.name, { filename: file.name, kind: 'core', name: meta.name || '50m Currents + Reef', size: file.size, pinned });
     updateActiveHarmonicWeights();
     if (routePoints.length >= 2) recomputeRoute(false);
-    if (view.cx === 0) jumpPreset('full'); else renderStaticLayers();
+    const [bx0, by0, bx1, by1] = H.mercBounds;
+    const outOfView = view.cx === 0 || view.cx < bx0 || view.cx > bx1 || view.cy < by0 || view.cy > by1;
+    if (outOfView) jumpPreset('full'); else renderStaticLayers();
     drawTideChart();
     if (tapPt) updateTapCard();
   }
@@ -389,12 +529,44 @@
     document.getElementById('legBar').style.background = cfg.grad;
   }
 
+  function samplePagedCell(col, row) {
+    const pc = pagedCore;
+    const ts = pc.tileSize;
+    const tx = (col / ts) | 0, ty = (row / ts) | 0;
+    const key = ty * pc.tilesX + tx;
+    const tile = pc.cache.get(key);
+    if (tile) {
+      const base = ((row - ty * ts) * ts + (col - tx * ts)) * 27;
+      const d8 = tile.u8[base];
+      return d8 === 0 ? null : [d8, tile.i8, base + 1];
+    }
+    if (!pc.index.has(key)) return null;
+    const ox = Math.min(pc.ovNx - 1, (col / pc.ovFactor) | 0);
+    const oy = Math.min(pc.ovNy - 1, (row / pc.ovFactor) | 0);
+    const oi = oy * pc.ovNx + ox;
+    const d8 = pc.ovDepthU8[oi];
+    return d8 === 0 ? null : [d8, pc.ovUvI8, oi * 26];
+  }
+
   function sampleFlow(mx, my) {
     if (!H) return null;
     const [x0, y0, x1, y1] = H.mercBounds;
     const col = ((mx - x0) / (x1 - x0) * H.nx) | 0;
     const row = ((y1 - my) / (y1 - y0) * H.ny) | 0;
     if (col < 0 || col >= H.nx || row < 0 || row >= H.ny) return null;
+    if (pagedCore) {
+      const cell = samplePagedCell(col, row);
+      if (!cell) return null;
+      const d8 = cell[0], arr = cell[1], off = cell[2];
+      let u = uWeights[0] * sqrtLUT[arr[off] + 127];
+      let v = vWeights[0] * sqrtLUT[arr[off + 1] + 127];
+      for (let k = 0; k < 6; k++) {
+        u += uWeights[1 + 2 * k] * sqrtLUT[arr[off + 2 + 2 * k] + 127] + uWeights[2 + 2 * k] * sqrtLUT[arr[off + 3 + 2 * k] + 127];
+        v += vWeights[1 + 2 * k] * sqrtLUT[arr[off + 14 + 2 * k] + 127] + vWeights[2 + 2 * k] * sqrtLUT[arr[off + 15 + 2 * k] + 127];
+      }
+      const ds = (d8 - 1) / 254.0;
+      return [u, v, ds * ds * 50.0];
+    }
     const idx = row * H.nx + col;
     const d8 = depthU8[idx];
     if (d8 === 0) return null;
@@ -417,10 +589,23 @@
     const col = ((mx - x0) / (x1 - x0) * H.nx) | 0;
     const row = ((y1 - my) / (y1 - y0) * H.ny) | 0;
     if (col < 0 || col >= H.nx || row < 0 || row >= H.ny) return null;
+    const sc = H.uvScales;
+    if (pagedCore) {
+      const cell = samplePagedCell(col, row);
+      if (!cell) return null;
+      const d8 = cell[0], arr = cell[1], off = cell[2];
+      let u = sc[0] * sqrtLUT[arr[off] + 127], v = sc[1] * sqrtLUT[arr[off + 1] + 127];
+      for (let k = 0; k < 6; k++) {
+        u += sc[2 + 2 * k] * wc[k] * sqrtLUT[arr[off + 2 + 2 * k] + 127] + sc[3 + 2 * k] * ws[k] * sqrtLUT[arr[off + 3 + 2 * k] + 127];
+        v += sc[14 + 2 * k] * wc[k] * sqrtLUT[arr[off + 14 + 2 * k] + 127] + sc[15 + 2 * k] * ws[k] * sqrtLUT[arr[off + 15 + 2 * k] + 127];
+      }
+      const ds = (d8 - 1) / 254.0;
+      return [u, v, ds * ds * 50.0];
+    }
     const idx = row * H.nx + col;
     const d8 = depthU8[idx];
     if (d8 === 0) return null;
-    const stride = H.nx * H.ny, sc = H.uvScales;
+    const stride = H.nx * H.ny;
     let u = sc[0] * sqrtLUT[uvQ[idx] + 127], v = sc[1] * sqrtLUT[uvQ[stride + idx] + 127];
     let pU = 2 * stride + idx, pV = 14 * stride + idx;
     for (let k = 0; k < 6; k++) {
@@ -433,9 +618,21 @@
   }
 
   function sampleFlowAtUtc(col, row, wc, ws) {
+    const sc = H.uvScales;
+    if (pagedCore) {
+      const cell = samplePagedCell(col, row);
+      if (!cell) return [0, 0];
+      const arr = cell[1], off = cell[2];
+      let u = sc[0] * sqrtLUT[arr[off] + 127], v = sc[1] * sqrtLUT[arr[off + 1] + 127];
+      for (let k = 0; k < 6; k++) {
+        u += sc[2 + 2 * k] * wc[k] * sqrtLUT[arr[off + 2 + 2 * k] + 127] + sc[3 + 2 * k] * ws[k] * sqrtLUT[arr[off + 3 + 2 * k] + 127];
+        v += sc[14 + 2 * k] * wc[k] * sqrtLUT[arr[off + 14 + 2 * k] + 127] + sc[15 + 2 * k] * ws[k] * sqrtLUT[arr[off + 15 + 2 * k] + 127];
+      }
+      return [u, v];
+    }
     const idx = row * H.nx + col;
     if (depthU8[idx] === 0) return [0, 0];
-    const stride = H.nx * H.ny, sc = H.uvScales;
+    const stride = H.nx * H.ny;
     let u = sc[0] * sqrtLUT[uvQ[idx] + 127], v = sc[1] * sqrtLUT[uvQ[stride + idx] + 127];
     let pU = 2 * stride + idx, pV = 14 * stride + idx;
     for (let k = 0; k < 6; k++) {
@@ -633,32 +830,73 @@
         if (heatOff.width !== hw || heatOff.height !== hh) { heatOff.width = hw; heatOff.height = hh; }
         const img = heatOffCtx.createImageData(hw, hh), data = img.data;
         const [x0, y0, x1, y1] = H.mercBounds;
-        const invW = H.nx / (x1 - x0), invH = H.ny / (y1 - y0), stride = H.nx * H.ny;
-
-        for (let py = 0; py < hh; py++) {
-          const my = view.cy - ((py + 0.5) * scale - cssH * 0.5) * view.mpp;
-          const row = ((y1 - my) * invH) | 0;
-          if (row < 0 || row >= H.ny) continue;
-          const baseRow = row * H.nx;
-          for (let px = 0; px < hw; px++) {
-            const mx = view.cx + ((px + 0.5) * scale - cssW * 0.5) * view.mpp;
-            const col = ((mx - x0) * invW) | 0;
-            if (col < 0 || col >= H.nx) continue;
-            const idx = baseRow + col;
-            if (depthU8[idx] === 0) continue;
-            let u = uWeights[0] * sqrtLUT[uvQ[idx] + 127], v = vWeights[0] * sqrtLUT[uvQ[stride + idx] + 127];
-            let pU = 2 * stride + idx, pV = 14 * stride + idx;
-            for (let k = 0; k < 6; k++) {
-              u += uWeights[1 + 2 * k] * sqrtLUT[uvQ[pU] + 127] + uWeights[2 + 2 * k] * sqrtLUT[uvQ[pU + stride] + 127];
-              v += vWeights[1 + 2 * k] * sqrtLUT[uvQ[pV] + 127] + vWeights[2 + 2 * k] * sqrtLUT[uvQ[pV + stride] + 127];
-              pU += 2 * stride; pV += 2 * stride;
+        const invW = H.nx / (x1 - x0), invH = H.ny / (y1 - y0);
+        if (pagedCore) {
+          prefetchVisibleTiles();
+          const pc = pagedCore, ts = pc.tileSize, txN = pc.tilesX, ovF = pc.ovFactor, ovNx = pc.ovNx, ovNy = pc.ovNy;
+          const ovD = pc.ovDepthU8, ovUV = pc.ovUvI8;
+          for (let py = 0; py < hh; py++) {
+            const my = view.cy - ((py + 0.5) * scale - cssH * 0.5) * view.mpp;
+            const row = ((y1 - my) * invH) | 0;
+            if (row < 0 || row >= H.ny) continue;
+            const ty = (row / ts) | 0, lr = row - ty * ts, oy = Math.min(ovNy - 1, (row / ovF) | 0);
+            for (let px = 0; px < hw; px++) {
+              const mx = view.cx + ((px + 0.5) * scale - cssW * 0.5) * view.mpp;
+              const col = ((mx - x0) * invW) | 0;
+              if (col < 0 || col >= H.nx) continue;
+              const tx = (col / ts) | 0, key = ty * txN + tx;
+              const tile = pc.cache.get(key);
+              let arr, off;
+              if (tile) {
+                const base = (lr * ts + (col - tx * ts)) * 27;
+                if (tile.u8[base] === 0) continue;
+                arr = tile.i8; off = base + 1;
+              } else {
+                if (!pc.index.has(key)) continue;
+                const oi = oy * ovNx + Math.min(ovNx - 1, (col / ovF) | 0);
+                if (ovD[oi] === 0) continue;
+                arr = ovUV; off = oi * 26;
+              }
+              let u = uWeights[0] * sqrtLUT[arr[off] + 127], v = vWeights[0] * sqrtLUT[arr[off + 1] + 127];
+              for (let k = 0; k < 6; k++) {
+                u += uWeights[1 + 2 * k] * sqrtLUT[arr[off + 2 + 2 * k] + 127] + uWeights[2 + 2 * k] * sqrtLUT[arr[off + 3 + 2 * k] + 127];
+                v += vWeights[1 + 2 * k] * sqrtLUT[arr[off + 14 + 2 * k] + 127] + vWeights[2 + 2 * k] * sqrtLUT[arr[off + 15 + 2 * k] + 127];
+              }
+              const kt = Math.hypot(u, v) * KT_PER_MS;
+              if (kt < 0.08) continue;
+              const [r, g, b] = speedColorRGBA(kt);
+              const o = (py * hw + px) * 4;
+              data[o] = r; data[o + 1] = g; data[o + 2] = b;
+              data[o + 3] = Math.min(130, Math.round((kt - 0.08) / 1.4 * 120 + 20));
             }
-            const kt = Math.hypot(u, v) * KT_PER_MS;
-            if (kt < 0.08) continue;
-            const [r, g, b] = speedColorRGBA(kt);
-            const o = (py * hw + px) * 4;
-            data[o] = r; data[o + 1] = g; data[o + 2] = b;
-            data[o + 3] = Math.min(130, Math.round((kt - 0.08) / 1.4 * 120 + 20));
+          }
+        } else {
+          const stride = H.nx * H.ny;
+          for (let py = 0; py < hh; py++) {
+            const my = view.cy - ((py + 0.5) * scale - cssH * 0.5) * view.mpp;
+            const row = ((y1 - my) * invH) | 0;
+            if (row < 0 || row >= H.ny) continue;
+            const baseRow = row * H.nx;
+            for (let px = 0; px < hw; px++) {
+              const mx = view.cx + ((px + 0.5) * scale - cssW * 0.5) * view.mpp;
+              const col = ((mx - x0) * invW) | 0;
+              if (col < 0 || col >= H.nx) continue;
+              const idx = baseRow + col;
+              if (depthU8[idx] === 0) continue;
+              let u = uWeights[0] * sqrtLUT[uvQ[idx] + 127], v = vWeights[0] * sqrtLUT[uvQ[stride + idx] + 127];
+              let pU = 2 * stride + idx, pV = 14 * stride + idx;
+              for (let k = 0; k < 6; k++) {
+                u += uWeights[1 + 2 * k] * sqrtLUT[uvQ[pU] + 127] + uWeights[2 + 2 * k] * sqrtLUT[uvQ[pU + stride] + 127];
+                v += vWeights[1 + 2 * k] * sqrtLUT[uvQ[pV] + 127] + vWeights[2 + 2 * k] * sqrtLUT[uvQ[pV + stride] + 127];
+                pU += 2 * stride; pV += 2 * stride;
+              }
+              const kt = Math.hypot(u, v) * KT_PER_MS;
+              if (kt < 0.08) continue;
+              const [r, g, b] = speedColorRGBA(kt);
+              const o = (py * hw + px) * 4;
+              data[o] = r; data[o + 1] = g; data[o + 2] = b;
+              data[o + 3] = Math.min(130, Math.round((kt - 0.08) / 1.4 * 120 + 20));
+            }
           }
         }
         heatOffCtx.putImageData(img, 0, 0);
@@ -1967,8 +2205,16 @@
 
   // --- Map Pan, Pinch-Zoom & Tap Gestures ---
   function clampView() {
-    view.mpp = Math.max(0.35, Math.min(260, view.mpp));
-    const [x0, y0] = lonLatToMerc(133.8, 6.7), [x1, y1] = lonLatToMerc(134.9, 7.75);
+    let x0, y0, x1, y1, maxMpp = 260;
+    if (H && H.mercBounds) {
+      const [bx0, by0, bx1, by1] = H.mercBounds;
+      const padX = (bx1 - bx0) * 0.25, padY = (by1 - by0) * 0.25;
+      x0 = bx0 - padX; y0 = by0 - padY; x1 = bx1 + padX; y1 = by1 + padY;
+      maxMpp = Math.max(260, Math.max(bx1 - bx0, by1 - by0) / Math.max(240, Math.min(cssW, cssH)) * 1.45);
+    } else {
+      [x0, y0] = lonLatToMerc(133.8, 6.7); [x1, y1] = lonLatToMerc(134.9, 8.45);
+    }
+    view.mpp = Math.max(0.35, Math.min(maxMpp, view.mpp));
     view.cx = Math.max(x0, Math.min(x1, view.cx));
     view.cy = Math.max(y0, Math.min(y1, view.cy));
   }
@@ -2150,6 +2396,14 @@
   }, { passive: false });
 
   function jumpPreset(key) {
+    if (key === 'full' && H && H.mercBounds) {
+      const [bx0, by0, bx1, by1] = H.mercBounds;
+      view.cx = 0.5 * (bx0 + bx1);
+      view.cy = 0.5 * (by0 + by1);
+      view.mpp = Math.max((bx1 - bx0) / Math.max(300, cssW * 0.92), (by1 - by0) / Math.max(300, cssH * 0.92));
+      clampView(); renderStaticLayers();
+      return;
+    }
     const p = PRESETS[key] || PRESETS.full;
     const [mx, my] = lonLatToMerc(p.lon, p.lat);
     view.cx = mx; view.cy = my;
