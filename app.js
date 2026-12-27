@@ -41,7 +41,7 @@
 
   // Core tidal model state
   let H = null, depthU8 = null, uvQ = null, etaPlanes = null, reefImg = null;
-  let pagedCore = null, coreLoadGen = 0, tileRedrawTimer = 0;
+  let pagedCore = null, coreLoadGen = 0, tileRedrawTimer = 0, activeCoreFilename = null;
   const sqrtLUT = new Float32Array(255);
   for (let i = 0; i < 255; i++) { const s = (i - 127) / 127.0; sqrtLUT[i] = Math.sign(s) * s * s; }
 
@@ -280,7 +280,16 @@
     requestPagedTile(pagedCore, key);
   }
 
-  async function loadCorePPack(file, pinned) {
+  async function peekCoreMeta(file) {
+    const headBuf = await file.slice(0, 12).arrayBuffer();
+    const magic = new TextDecoder().decode(new Uint8Array(headBuf, 0, 8));
+    if (magic !== 'PPACK001' && magic !== 'PPACK002') throw new Error('Not a valid .ppack core file');
+    const metaLen = new DataView(headBuf).getUint32(8, true);
+    const meta = JSON.parse(new TextDecoder().decode(await file.slice(12, 12 + metaLen).arrayBuffer()));
+    return { magic, name: meta.name || file.name };
+  }
+
+  async function loadCorePPack(file, pinned, forceRecenter = false) {
     const headBuf = await file.slice(0, 12).arrayBuffer();
     const magic = new TextDecoder().decode(new Uint8Array(headBuf, 0, 8));
     if (magic !== 'PPACK001' && magic !== 'PPACK002') throw new Error('Not a valid .ppack core file');
@@ -362,12 +371,16 @@
       WX.initTerrainFromCore({ ...H, nx: H.ovNx, ny: H.ovNy }, ovDepthU8);
     }
 
-    loadedPacks.set(file.name, { filename: file.name, kind: 'core', name: meta.name || '50m Currents + Reef', size: file.size, pinned });
+    activeCoreFilename = file.name;
+    try { localStorage.setItem('palau_active_core_v1', file.name); } catch (_) {}
+    loadedPacks.set(file.name, { filename: file.name, kind: 'core', name: meta.name || '50m Currents + Reef', size: file.size, pinned, file });
+    const stEl = document.getElementById('appStatus');
+    if (stEl) stEl.textContent = meta.name || file.name;
     updateActiveHarmonicWeights();
     if (routePoints.length >= 2) recomputeRoute(false);
     const [bx0, by0, bx1, by1] = H.mercBounds;
     const outOfView = view.cx === 0 || view.cx < bx0 || view.cx > bx1 || view.cy < by0 || view.cy > by1;
-    if (outOfView) jumpPreset('full'); else renderStaticLayers();
+    if (forceRecenter || outOfView) jumpPreset('full'); else renderStaticLayers();
     drawTideChart();
     if (tapPt) updateTapCard();
   }
@@ -3063,17 +3076,42 @@
       el.innerHTML = '<div style="font-size:12px;color:#93b4c8;text-align:center;padding:8px;">No offline packs loaded yet.</div>';
       return;
     }
-    el.innerHTML = [...loadedPacks.values()].map((p) =>
-      `<div class="listRow"><div><b>${p.name}</b><div style="font-size:10.5px;color:#93b4c8;">${p.filename} · ${(p.size / 1048576).toFixed(1)} MB</div></div>` +
-      `<div style="display:flex;gap:6px;align-items:center;"><span class="tag ${p.pinned ? '' : 'mem'}">${p.pinned ? 'Pinned' : 'Session'}</span>` +
-      `<button class="btn bad" data-rm="${p.filename}">✕</button></div></div>`
-    ).join('');
+    el.innerHTML = [...loadedPacks.values()].map((p) => {
+      const isActive = p.kind === 'core' && p.filename === activeCoreFilename;
+      const coreCtrl = p.kind === 'core'
+        ? (isActive
+            ? `<span class="tag" style="background:#065f46;color:#a7f3d0;">Active</span>`
+            : `<button class="btn" data-use="${p.filename}">Use</button>`)
+        : '';
+      return `<div class="listRow"><div><b>${p.name}</b><div style="font-size:10.5px;color:#93b4c8;">${p.filename} · ${(p.size / 1048576).toFixed(1)} MB</div></div>` +
+        `<div style="display:flex;gap:6px;align-items:center;">${coreCtrl}<span class="tag ${p.pinned ? '' : 'mem'}">${p.pinned ? 'Pinned' : 'Session'}</span>` +
+        `<button class="btn bad" data-rm="${p.filename}">✕</button></div></div>`;
+    }).join('');
+    el.querySelectorAll('button[data-use]').forEach((b) => b.addEventListener('click', async () => {
+      const fn = b.dataset.use;
+      const rec = loadedPacks.get(fn);
+      const st = document.getElementById('packStatus');
+      if (!rec || !rec.file) return;
+      try {
+        if (st) st.textContent = `Switching to ${rec.name}…`;
+        await loadCorePPack(rec.file, rec.pinned, true);
+        if (st) st.textContent = `✓ Active: ${rec.name}`;
+        renderPackList();
+      } catch (err) {
+        if (st) st.textContent = `Error: ${err.message}`;
+      }
+    }));
     el.querySelectorAll('button[data-rm]').forEach((b) => b.addEventListener('click', async () => {
       const fn = b.dataset.rm;
       const rec = loadedPacks.get(fn);
       if (rec && rec.pinned) { try { await opfsCall({ cmd: 'delete', filename: fn, name: fn }); } catch (_) {} }
       if (rec && rec.layerId) tileLayers.delete(rec.layerId);
       loadedPacks.delete(fn);
+      if (rec && rec.kind === 'core' && fn === activeCoreFilename) {
+        H = null; depthU8 = null; uvQ = null; etaPlanes = null; pagedCore = null; reefImg = null; activeCoreFilename = null;
+        const nextCore = [...loadedPacks.values()].find((x) => x.kind === 'core' && x.file);
+        if (nextCore) await loadCorePPack(nextCore.file, nextCore.pinned, true);
+      }
       refreshLayerDropdown(); renderPackList(); renderStaticLayers();
     }));
   }
@@ -3106,7 +3144,7 @@
             loadFile = await fh.getFile();
           } catch (_) {}
         }
-        if (loadFile.name.toLowerCase().endsWith('.ppack')) await loadCorePPack(loadFile, pinned);
+        if (loadFile.name.toLowerCase().endsWith('.ppack')) await loadCorePPack(loadFile, pinned, true);
         else if (loadFile.name.toLowerCase().endsWith('.ptiles')) await loadTilePack(loadFile, pinned);
         else throw new Error('Expected .ppack or .ptiles file');
         st.textContent = `✓ Loaded ${file.name}`;
@@ -3157,11 +3195,30 @@
           files.push(await handle.getFile());
         }
       }
-      files.sort((a, b) => (a.name.toLowerCase().endsWith('.ppack') ? 0 : 1) - (b.name.toLowerCase().endsWith('.ppack') ? 0 : 1));
-      for (const f of files) {
+      const coreFiles = files.filter((f) => f.name.toLowerCase().endsWith('.ppack'));
+      const tileFiles = files.filter((f) => f.name.toLowerCase().endsWith('.ptiles'));
+      const validCores = [];
+      for (const f of coreFiles) {
         try {
-          if (f.name.toLowerCase().endsWith('.ppack')) await loadCorePPack(f, true);
-          else await loadTilePack(f, true);
+          const info = await peekCoreMeta(f);
+          validCores.push({ file: f, info });
+          loadedPacks.set(f.name, { filename: f.name, kind: 'core', name: info.name, size: f.size, pinned: true, file: f });
+        } catch (err) {
+          console.warn('Skipped corrupt OPFS pack:', f.name, err);
+        }
+      }
+      if (validCores.length > 0) {
+        let savedCore = null;
+        try { savedCore = localStorage.getItem('palau_active_core_v1'); } catch (_) {}
+        const chosen = validCores.find((c) => c.file.name === savedCore)
+          || validCores.find((c) => c.info.magic === 'PPACK002' && c.file.name.toLowerCase().includes('palau'))
+          || validCores.find((c) => c.info.magic === 'PPACK002')
+          || validCores[0];
+        await loadCorePPack(chosen.file, true, true);
+      }
+      for (const f of tileFiles) {
+        try {
+          await loadTilePack(f, true);
         } catch (err) {
           console.warn('Skipped corrupt OPFS pack:', f.name, err);
         }
