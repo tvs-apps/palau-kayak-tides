@@ -2896,7 +2896,7 @@
     e.target.value = '';
   });
 
-  // ===== v17 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
+  // ===== v18 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
   const $ = (id) => document.getElementById(id);
   const sheet = $('hudBottom');
   let nDays = [1, 3, 5].includes(Number(localStorage.getItem('paddle_days'))) ? Number(localStorage.getItem('paddle_days')) : 3;
@@ -2996,11 +2996,31 @@
       if (i % every === 0) wxs.push(wxAt(a, p));
     }
     for (let d = 0; d < nDays; d++) suns.push(sunTimes(dayStart(t0 + d * 86400000 + 43200000), a.lat, a.lon));
-    series = { key, a, t0, span: nDays * 86400000, pts, wxs, suns };
+    const rain = [];
+    for (let t = t0 + 3600000; t <= t0 + nDays * 86400000 + 172800000; t += 3600000) {
+      const r = WX.isUtcCovered(t) ? WX.rainAt(a.mx, a.my, t) : null;
+      if (r) rain.push({ utc: t, mm: r.mm, prob: r.prob });
+    }
+    series = { key, a, t0, span: nDays * 86400000, pts, wxs, suns, rain };
     return series;
   }
 
   const kmh = (kt) => kt * 1.852;
+  // Wet hour: at least 0.2 mm. Below 40% chance it is only "possible".
+  const wet = (r) => r.mm >= 0.2;
+  function rainSummary(sr, from) {
+    const ahead = sr.rain.filter((r) => r.utc > from);
+    if (!ahead.length) return 'No rain forecast loaded';
+    const day = (utc) => { const d = new Date(utc + RG.off(utc)); return dayStart(utc) === dayStart(from) ? '' : `${WK_DAYS[d.getUTCDay()]} `; };
+    const i = ahead.findIndex(wet);
+    if (i < 0) return `Dry until at least ${day(ahead[ahead.length - 1].utc)}${hm(ahead[ahead.length - 1].utc)}`;
+    let end = i, mm = 0, prob = 0;
+    for (let k = i; k < ahead.length && k <= end + 2; k++) if (wet(ahead[k])) end = k;
+    for (let k = i; k <= end; k++) { mm += ahead[k].mm; prob = Math.max(prob, ahead[k].prob); }
+    const start = ahead[i].utc - 3600000;
+    const when = start <= from ? `now until ${day(ahead[end].utc)}${hm(ahead[end].utc)}` : `${day(start)}${hm(start)}–${hm(ahead[end].utc)}`;
+    return `Rain ${prob < 40 ? 'possible' : 'likely'} ${when} · ${U.s('rain', mm)} (${Math.round(prob)}%)`;
+  }
   const windColor = (k) => k < 12 ? '#dcee68' : k < 20 ? '#aede52' : k < 29 ? '#62ad2e' : k < 39 ? '#55bdee' : k < 50 ? '#3f8fe0' : k < 62 ? '#f2a03d' : '#e0524a';
   function arrow(c, x, y, toDeg, s, fill) {
     c.save(); c.translate(x, y); c.rotate(toDeg * Math.PI / 180);
@@ -3018,8 +3038,8 @@
 
   function drawChart(sr) {
     const cv = $('chart'), full = sheet.dataset.snap === 'full';
-    const HEAD = 12, windH = full ? 130 : 46, seaH = full ? 140 : 48, curH = full ? 52 : 0, rainH = full ? 40 : 0;
-    const h = HEAD + windH + seaH + curH + rainH;
+    const HEAD = 12, windH = full ? 130 : 44, rainH = full ? 80 : 26, seaH = full ? 130 : 36, curH = full ? 52 : 0;
+    const h = HEAD + windH + rainH + seaH + curH;
     const w = Math.max(240, Math.round(cv.parentNode.clientWidth));
     if (w !== chartCssW || h !== chartCssH) { cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + 'px'; chartCssW = w; chartCssH = h; }
     const c = cv.getContext('2d');
@@ -3060,7 +3080,7 @@
     let top = HEAD;
     let base = top + windH;
     if (wx.length) {
-      const peak = Math.max(...wx.map((p) => U.v('wind', p.wx.windKt)));
+      const peak = Math.max(...wx.map((p) => U.v('wind', Math.max(p.wx.windKt, p.wx.gustKt))));
       const step = [2, 5, 10, 15, 20, 25, 30, 50].find((n) => n * 3 * 0.92 >= peak) || 60;
       const wMax = step * 3, inner = windH - 10, Y = (v) => base - 4 - v / wMax * inner;
       for (const n of full ? [1, 2, 3] : [2]) {
@@ -3069,6 +3089,9 @@
       }
       const get = (p) => U.v('wind', p.wx.windKt);
       line(wx, get, Y, '#5aa0e6', 1.5);
+      c.setLineDash([4, 3]);
+      line(wx, (p) => U.v('wind', p.wx.gustKt), Y, '#e8590c', 1.5);
+      c.setLineDash([]);
       const gap = full ? 17 : 13, size = full ? (nDays === 5 ? 0.85 : 1) : (nDays === 5 ? 0.6 : 0.7);
       let last = -99;
       for (const p of wx) {
@@ -3077,13 +3100,51 @@
         last = x;
         arrow(c, x, Math.max(top + 6, Math.min(base - 8, Y(get(p)))), p.wx.windToDeg, size, windColor(kmh(p.wx.windKt)));
       }
+      c.font = '700 9px -apple-system, sans-serif'; c.textAlign = 'right';
+      c.fillStyle = 'rgba(255,255,255,.85)'; c.fillRect(w - 44, top + 1, 42, 11);
+      c.fillStyle = '#e8590c'; c.fillText('┄ Gust', w - 4, top + 10);
     } else note('No forecast for these days · tap Weather', top + windH / 2);
     // Paddle rating strip
     const cols = ['#34d399', '#fbbf24', '#f87171'];
     const stepW = sr.wxs.length > 1 ? w / (sr.wxs.length - 1) : w;
     sr.wxs.forEach((p) => { const r = rate(p); if (r !== null) { c.fillStyle = cols[r]; c.fillRect(X(p.utc) - stepW / 2, base - 3, stepW + 0.5, 3); } });
 
-    // Panel 2: tide and waves on one height scale
+    // Panel 2: rain. Bar height = amount each hour, stronger colour = more likely
+    top = base; base = top + rainH;
+    divider(top);
+    const shown = sr.rain.filter((r) => r.utc <= sr.t0 + sr.span);
+    const capMm = Math.max(4, ...shown.map((r) => r.mm));
+    const barTop = top + (full ? 30 : 11), barFloor = base - 1;
+    const barW = Math.max(1, X(sr.t0 + 3600000) - 0.5);
+    for (const r of shown) {
+      if (!wet(r)) continue;
+      const bh = Math.max(2, Math.sqrt(r.mm / capMm) * (barFloor - barTop));
+      c.globalAlpha = 0.35 + 0.65 * Math.min(1, r.prob / 80);
+      c.fillStyle = r.mm >= 7.6 ? '#5b21b6' : r.mm >= 2.5 ? '#1d4ed8' : '#3b9ae8';
+      c.fillRect(X(r.utc - 3600000), barFloor - bh, barW, bh);
+    }
+    c.globalAlpha = 1;
+    if (full && shown.length) {
+      c.setLineDash([2, 3]);
+      line(shown, (r) => r.prob, (v) => barFloor - v / 100 * (barFloor - barTop), '#64748b', 1);
+      c.setLineDash([]);
+    }
+    // Daily totals
+    c.font = '700 9px -apple-system, sans-serif';
+    for (let d = 0; full && d < nDays; d++) {
+      const from = sr.t0 + d * 86400000, hours = shown.filter((r) => r.utc > from && r.utc <= from + 86400000);
+      if (!hours.length) continue;
+      const mm = hours.reduce((s, r) => s + r.mm, 0);
+      const text = mm < 0.2 ? 'Dry' : U.s('rain', mm);
+      c.textAlign = 'right';
+      const x = (d + 1) * w / nDays - 3, y = top + 24;
+      c.fillStyle = 'rgba(255,255,255,.85)'; c.fillRect(x - c.measureText(text).width - 2, y - 8, c.measureText(text).width + 4, 10);
+      c.fillStyle = mm < 0.2 ? '#6b7280' : '#1d4ed8'; c.fillText(text, x, y);
+    }
+    c.textAlign = 'left'; c.fillStyle = '#4b5563';
+    c.fillText(rainSummary(sr, getSelectedUtcMs()), 4, top + (full ? 11 : 10));
+
+    // Panel 3: tide and waves on one height scale
     top = base; base = top + seaH;
     divider(top);
     const tides = sr.pts.filter((p) => p.tide !== null);
@@ -3125,7 +3186,6 @@
         top += th;
       };
       strip(`Current ${U.lab('cur')}`, curH, sr.pts, (p) => (p.kt === null ? null : U.v('cur', p.kt)), '#0f9d6c', U.v('cur', 1), false, 1);
-      strip(`Rain ${U.lab('rain')}/h`, rainH, sr.wxs, (p) => (p.wx && p.wx.precipMm > 0.05 ? U.v('rain', p.wx.precipMm) : 0), '#3b82f6', U.v('rain', 4), true, U.key('rain') === 'in' ? 2 : 1);
     }
 
     // Selected time marker
@@ -3186,7 +3246,7 @@
     const set = (id, v) => { $(id).textContent = v; };
     set('lTide', `Tide ${U.lab('height')}`); set('lWind', `Wind ${U.lab('wind')}`); set('lWave', `Wave ${U.lab('height')}`); set('lCur', `Cur ${U.lab('cur')}`);
     set('tTide', p.tide === null ? '—' : `${U.f('height', p.tide)}${later.tide > p.tide ? '↑' : '↓'}`);
-    set('tWind', p.wx ? `${U.f('wind', p.wx.windKt)} ${compassDir(p.wx.windFromDeg)}` : '—');
+    set('tWind', p.wx ? `${U.f('wind', p.wx.windKt)} g${U.f('wind', p.wx.gustKt)} ${compassDir(p.wx.windFromDeg)}` : '—');
     set('tWave', p.wx && !p.wx.land ? U.f('height', p.wx.waveH) : '—');
     set('tCur', p.kt === null ? '—' : `${U.f('cur', p.kt)} ${compassDir(Math.atan2(p.u, p.v) * 180 / Math.PI)}`);
     document.querySelectorAll('#daySeg button').forEach((b) => b.classList.toggle('on', Number(b.dataset.n) === nDays));
@@ -3202,6 +3262,7 @@
     }
     $('infoList').innerHTML =
       `<div class="wide"><i>Paddle rating (coloured line under the wind graph)</i>${rating ? `<b style="color:${RATING_COL[rating.level]}">${RATING[rating.level]}</b>${rating.why.length ? ': ' + rating.why.join(', ') : ': within all limits'}` : 'No forecast for this time'}</div>` +
+      `<div class="wide"><i>Rain</i>${rainSummary(sr, utc)}</div>` +
       cell('Best paddle window', bestWindow(sr, sun)) +
       cell('Daylight', `${hm(sun[0])} – ${hm(sun[1])}`) +
       cell('Gusts / swell', p.wx ? `${U.s('wind', p.wx.gustKt)} · ${U.s('height', p.wx.swellH)} @ ${p.wx.swellT.toFixed(0)}s` : '—') +
@@ -3228,7 +3289,7 @@
   }
   const snapHeights = () => {
     const safe = parseFloat(getComputedStyle($('tabs')).paddingBottom) || 0;
-    return { mini: 54 + safe, half: 212 + safe, full: Math.round(window.innerHeight * 0.84) };
+    return { mini: 54 + safe, half: 224 + safe, full: Math.round(window.innerHeight * 0.84) };
   };
   function scrubAt(clientX) {
     if (!series) return;

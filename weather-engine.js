@@ -1168,6 +1168,12 @@ window.PalauWeather = (() => {
 
   return {
     setRegion,
+    rainAt: (mx, my, utcMs) => {
+      if (!ensureSnapshotAt(utcMs)) return null;
+      const [lon, lat] = mercToLonLat(mx, my);
+      const w = sampleBilinearWx(lon, lat);
+      return { mm: w.precip, prob: w.pProb };
+    },
     initTerrainFromCore,
     loadElevationBuffer,
     loadWindAtlasBuffer,

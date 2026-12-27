@@ -299,7 +299,7 @@
   .chkRow { font-size: 12.5px; display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin: 8px 0; line-height: 1.35; }
   .chkRow input[type="checkbox"] { width: 18px; height: 18px; margin-top: 1px; flex-shrink: 0; }
 
-  /* ===== v17 Paddle UI ===== */
+  /* ===== v18 Paddle UI ===== */
   :root { --region: #2dd4bf; --hud-bot-h: 230px; }
   :root[data-region="tas"] { --region: #fb923c; }
   #hudTop, #legacyDock, #tapCard, #gpsPill, #popBackdrop, #popMode, #popMap, #popTools { display: none !important; }
@@ -399,6 +399,12 @@
   #unitList label { display: flex; justify-content: space-between; align-items: center; font-size: 13px; margin-bottom: 5px; }
   #unitList select { width: 120px; }
   #pane-more h3 { font-size: 11px; text-transform: uppercase; color: var(--muted); margin: 8px 0 6px; }
+  /* v18: room for the rain strip */
+  #hudBottom, #hudBottom[data-snap="half"] { height: calc(224px + var(--safe-pad)); }
+  #hudBottom[data-snap="mini"] { height: calc(54px + var(--safe-pad)); }
+  #hudBottom[data-snap="full"] { height: 84dvh; }
+  :root { --hud-bot-h: 240px; }
+  #readout i { margin-right: 2px; }
 </style>
 </head>
 <body>
@@ -481,7 +487,7 @@
     <button id="btnPacks" class="btn">📦 Offline Map Packs</button>
   </div>
   <div class="popFooter">
-    <span id="appVerText">v18 · Dec 28 07:54</span>
+    <span id="appVerText">v19 · Dec 28 08:04</span>
     <button id="btnCheckUpdate" class="btn sm" style="min-height:26px;padding:2px 8px;font-size:11px;">↻ Update</button>
   </div>
 </div>
@@ -755,7 +761,7 @@
   </div>
 </div>
 
-<!-- v17 Paddle UI -->
+<!-- v18 Paddle UI -->
 <div id="topBar">
   <div id="regionSeg" role="tablist" aria-label="Region">
     <button data-region="palau">Palau</button>
