@@ -3,6 +3,39 @@
 
   const KT_PER_MS = 1.94384449;
   const RG = window.PaddleRegion;
+  // --- Units: every value is stored in base units (kt, km/h boat, m, °C, mm) and converted only for display ---
+  const U = window.PaddleUnits = (() => {
+    const KINDS = {
+      wind: ['Wind', { kt: ['kt', 1, 0], kmh: ['km/h', 1.852, 0], ms: ['m/s', 0.514444, 0], mph: ['mph', 1.15078, 0] }],
+      cur: ['Current', { kt: ['kt', 1, 1], kmh: ['km/h', 1.852, 1], ms: ['m/s', 0.514444, 2], mph: ['mph', 1.15078, 1] }],
+      boat: ['Paddling speed', { kmh: ['km/h', 1, 1], kt: ['kt', 0.539957, 1], mph: ['mph', 0.621371, 1] }],
+      dist: ['Distance', { km: ['km', 0.001, 2], nm: ['NM', 1 / 1852, 2], mi: ['mi', 1 / 1609.344, 2] }],
+      height: ['Tide, wave, depth', { m: ['m', 1, 1], ft: ['ft', 3.28084, 1] }],
+      temp: ['Temperature', { c: ['°C', 1, 0], f: ['°F', 1.8, 0] }],
+      rain: ['Rain', { mm: ['mm', 1, 1], in: ['in', 1 / 25.4, 2] }],
+    };
+    let chosen = {};
+    try { chosen = JSON.parse(localStorage.getItem('paddle_units_v1')) || {}; } catch (_) {}
+    const key = (k) => (KINDS[k][1][chosen[k]] ? chosen[k] : Object.keys(KINDS[k][1])[0]);
+    const def = (k) => KINDS[k][1][key(k)];
+    const v = (k, x) => x * def(k)[1] + (k === 'temp' && key(k) === 'f' ? 32 : 0);
+    const f = (k, x, d) => v(k, x).toFixed(d === undefined ? def(k)[2] : d);
+    const lab = (k) => def(k)[0];
+    const s = (k, x, d) => `${f(k, x, d)}${k === 'temp' ? '' : ' '}${lab(k)}`;
+    const small = (m) => (key('dist') === 'mi' ? `${Math.round(m * 3.28084)} ft` : `${Math.round(m)} m`);
+    return {
+      KINDS, key, v, f, lab, s, small,
+      back: (k, shown) => shown / def(k)[1],
+      set(k, value) { chosen[k] = value; try { localStorage.setItem('paddle_units_v1', JSON.stringify(chosen)); } catch (_) {} },
+      dist: (m) => (m < (key('dist') === 'mi' ? 300 : 1000) ? small(m) : s('dist', m)),
+      scaleBar(targetM) {
+        const per = 1 / def('dist')[1];
+        const n = [0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50].find((x) => x * per >= targetM * 0.6) || 100;
+        const m = n * per;
+        return [m, n < (key('dist') === 'mi' ? 0.2 : 1) ? small(Math.round(m)) : `${n} ${lab('dist')}`];
+      },
+    };
+  })();
   const R_MERC = 6378137.0;
   const MAX_MERC = Math.PI * R_MERC;
   const STRIDE_X = 2097152.0;
@@ -526,8 +559,9 @@
 
   function updateLegend() {
     const cfg = MODE_LEGENDS[activeMode] || MODE_LEGENDS.tides;
-    document.getElementById('legTop').innerHTML = cfg.top;
-    document.getElementById('legBot').innerHTML = cfg.bot;
+    const [kind, top] = activeMode === 'wind' ? ['wind', 48] : activeMode === 'waves' ? ['height', 3.2] : ['cur', 2];
+    document.getElementById('legTop').innerHTML = `<b>${U.f(kind, top)}+</b> ${U.lab(kind)}`;
+    document.getElementById('legBot').innerHTML = `<b>0</b> ${U.lab(kind)}`;
     document.getElementById('legBar').style.background = cfg.grad;
   }
 
@@ -1195,7 +1229,7 @@
 
     // Scale bar
     const targetM = view.mpp * 80;
-    const niceM = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000].find((v) => v >= targetM * 0.6) || 1000;
+    const [niceM, scaleText] = U.scaleBar(targetM);
     const barPx = niceM / view.mpp;
     const _hb = document.getElementById('hudBottom'); const _hbTop = _hb ? _hb.getBoundingClientRect().top : (cssH - 154); const bx = cssW - barPx - 14, by = Math.min(cssH - 58, _hbTop - 16);
     uiCtx.fillStyle = 'rgba(6, 19, 29, 0.72)';
@@ -1203,7 +1237,7 @@
     uiCtx.strokeStyle = '#e2f1fa'; uiCtx.lineWidth = 2;
     uiCtx.beginPath(); uiCtx.moveTo(bx, by + 4); uiCtx.lineTo(bx + barPx, by + 4); uiCtx.stroke();
     uiCtx.fillStyle = '#e2f1fa'; uiCtx.font = '700 10.5px sans-serif'; uiCtx.textAlign = 'right';
-    uiCtx.fillText(niceM >= 1000 ? `${niceM / 1000} km` : `${niceM} m`, bx + barPx, by - 2);
+    uiCtx.fillText(scaleText, bx + barPx, by - 2);
   }
 
   function resetParticles() {
@@ -1275,7 +1309,7 @@
     if (nowS.precipMm >= 0.3) {
       const storm = (nowS.wxCode >= 95) || nowS.wxIcon === '⛈' || nowS.precipMm >= 6.0;
       return {
-        shortTxt: `${storm ? '⛈' : '🌧'} ${nowS.precipMm.toFixed(1)}mm/h`,
+        shortTxt: `${storm ? '⛈' : '🌧'} ${U.s('rain', nowS.precipMm)}/h`,
         cls: storm ? 'storm' : 'rain',
         covered: true,
       };
@@ -1690,15 +1724,15 @@
 
     const a = routeAnalysis;
     const deltaMin = Math.round((a.estSec - a.stillWaterSec) / 60);
-    const deltaTxt = deltaMin === 0 ? 'neutral' : (deltaMin > 0 ? `+${deltaMin}m slower` : `${deltaMin}m faster`);
+    const deltaTxt = deltaMin === 0 ? 'neutral' : (deltaMin > 0 ? `${fmtDur(deltaMin * 60)} slower` : `${fmtDur(-deltaMin * 60)} faster`);
     const wxSummary = a.wxUsed
-      ? `<br><span style="color:#fbbf24;">💨 Max Wind ${Math.round(a.maxWindKt)} kt · 🌊 Max Wave ${a.maxWaveM.toFixed(1)} m · 🌧 Rain ${Math.round(a.maxPrecipProb)}%</span>`
+      ? `<br><span style="color:#fbbf24;">💨 Max Wind ${U.s('wind', a.maxWindKt)} · 🌊 Max Wave ${U.s('height', a.maxWaveM)} · 🌧 Rain ${Math.round(a.maxPrecipProb)}%</span>`
       : '';
 
     statsEl.innerHTML =
-      `<b>${a.totalDistKm.toFixed(2)} km</b> (${a.totalDistNm.toFixed(2)} NM) · ` +
+      `<b>${U.dist(a.totalDistM)}</b> · ` +
       `Est: <b>${fmtDur(a.estSec)}</b> <span style="color:#93b4c8;">(${fmtDur(a.fastSec)}–${fmtDur(a.slowSec)}, ${deltaTxt})</span><br>` +
-      `ETA: <b>${fmtPwtTime(a.endUtcMs)}</b> · Max Tide: <b>${a.maxCurKt.toFixed(2)} kt</b>` +
+      `ETA: <b>${fmtPwtTime(a.endUtcMs)}</b> · Max current: <b>${U.s('cur', a.maxCurKt)}</b>` +
       (a.unholdableCount > 0 ? ` · <span style="color:#f87171;font-weight:800;">⚠ Unholdable sections</span>` : '') +
       wxSummary;
 
@@ -1743,7 +1777,7 @@
     }
     const hz = routeAnalysis.hazards[selectedHazardIdx];
     document.getElementById('driftTitle').textContent =
-      `⚠ Spot #${hz.num}/${routeAnalysis.hazards.length} (${(hz.distFromStartM / 1000).toFixed(1)} km · ${fmtPwtTime(hz.arrivalUtcMs)})`;
+      `⚠ Spot #${hz.num}/${routeAnalysis.hazards.length} (${U.dist(hz.distFromStartM)} · ${fmtPwtTime(hz.arrivalUtcMs)})`;
 
     // Track-up vector diagram
     const rect = driftCanvas.getBoundingClientRect();
@@ -1768,24 +1802,24 @@
     driftCtx.fillStyle = '#fb923c'; driftCtx.fillText('— Orange: Actual Drift if No Crab', 8, 40);
 
     const gridEl = document.getElementById('driftGrid');
-    const alongWord = hz.alongKmh >= 0 ? `Push +${hz.alongKmh.toFixed(1)} km/h` : `Head ${hz.alongKmh.toFixed(1)} km/h`;
+    const alongWord = hz.alongKmh >= 0 ? `Push +${U.s('boat', hz.alongKmh)}` : `Head ${U.s('boat', hz.alongKmh)}`;
     const wxCells = routeAnalysis.wxUsed
-      ? `<div class="driftCell"><div class="driftLbl">Local Wind & Drag</div><div class="driftVal">${Math.round(hz.windKt)} kt ${compassDir(hz.windFromDeg)} (${hz.windDragKmh >= 0 ? '+' : ''}${hz.windDragKmh.toFixed(1)} km/h)</div></div>` +
-        `<div class="driftCell"><div class="driftLbl">Local Waves / Rip</div><div class="driftVal">${hz.waveH.toFixed(2)} m ${hz.ripRisk !== 'none' ? '· ' + hz.ripRisk.toUpperCase() : ''}</div></div>`
+      ? `<div class="driftCell"><div class="driftLbl">Local Wind & Drag</div><div class="driftVal">${U.s('wind', hz.windKt)} ${compassDir(hz.windFromDeg)} (${hz.windDragKmh >= 0 ? '+' : ''}${U.s('boat', hz.windDragKmh)})</div></div>` +
+        `<div class="driftCell"><div class="driftLbl">Local Waves / Rip</div><div class="driftVal">${U.s('height', hz.waveH)} ${hz.ripRisk !== 'none' ? '· ' + hz.ripRisk.toUpperCase() : ''}</div></div>`
       : '';
 
     gridEl.innerHTML =
       `<div class="driftCell"><div class="driftLbl">Steer Heading (Ferry)</div><div class="driftVal" style="color:#38bdf8;">${hz.holdable ? `${Math.round(hz.steerDeg)}° (${Math.round(hz.ferryDegAbs)}° ${hz.crabSide})` : 'UNHOLDABLE'}</div></div>` +
-      `<div class="driftCell"><div class="driftLbl">Net Speed Over Ground</div><div class="driftVal">${hz.sogKmh.toFixed(1)} km/h (${alongWord})</div></div>` +
-      `<div class="driftCell"><div class="driftLbl">Tidal Current</div><div class="driftVal">${hz.curKt.toFixed(2)} kt → ${compassDir(hz.curToDeg)}</div></div>` +
-      `<div class="driftCell"><div class="driftLbl">Uncompensated Drift</div><div class="driftVal" style="color:#fb923c;">${Math.round(hz.driftPer10MinM)} m / 10m (${hz.driftSide})</div></div>` +
+      `<div class="driftCell"><div class="driftLbl">Net Speed Over Ground</div><div class="driftVal">${U.s('boat', hz.sogKmh)} (${alongWord})</div></div>` +
+      `<div class="driftCell"><div class="driftLbl">Tidal Current</div><div class="driftVal">${U.s('cur', hz.curKt)} → ${compassDir(hz.curToDeg)}</div></div>` +
+      `<div class="driftCell"><div class="driftLbl">Uncompensated Drift</div><div class="driftVal" style="color:#fb923c;">${U.small(hz.driftPer10MinM)} / 10 min (${hz.driftSide})</div></div>` +
       wxCells;
 
     const tipEl = document.getElementById('driftTip');
     const jumpBtn = document.getElementById('btnJumpBestWindow');
     if (hz.bestWindow && Math.abs(hz.bestWindow.offMin) >= 15) {
       const sign = hz.bestWindow.offMin > 0 ? '+' : '';
-      tipEl.textContent = `Better window: shift launch by ${sign}${hz.bestWindow.offMin} min (arrive ${fmtPwtTime(hz.bestWindow.utcMs)} → ${hz.bestWindow.curKt.toFixed(2)} kt, SOG ${hz.bestWindow.sogKmh.toFixed(1)} km/h).`;
+      tipEl.textContent = `Better window: shift launch by ${sign}${hz.bestWindow.offMin} min (arrive ${fmtPwtTime(hz.bestWindow.utcMs)} → ${U.s('cur', hz.bestWindow.curKt)}, SOG ${U.s('boat', hz.bestWindow.sogKmh)}).`;
       jumpBtn.style.display = 'block';
       jumpBtn.onclick = () => {
         routeStartUtcMs += hz.bestWindow.offMin * 60000;
@@ -1928,7 +1962,7 @@
       [x0, y0] = lonLatToMerc(bb[0], bb[1]); [x1, y1] = lonLatToMerc(bb[2], bb[3]);
       maxMpp = 2000;
     }
-    view.mpp = Math.max(0.35, Math.min(maxMpp, view.mpp));
+    view.mpp = Math.max(1.2, Math.min(maxMpp, Number.isFinite(view.mpp) ? view.mpp : maxMpp));
     view.cx = Math.max(x0, Math.min(x1, view.cx));
     view.cy = Math.max(y0, Math.min(y1, view.cy));
   }
@@ -1983,6 +2017,7 @@
   mapWrap.addEventListener('pointerdown', (e) => {
     try { mapWrap.setPointerCapture(e.pointerId); } catch (_) {}
     const pos = pointerPos(e);
+    if (e.isPrimary) { pointers.clear(); pinch = null; }
     pointers.set(e.pointerId, pos);
     clearTimeout(settleTimer);
     if (pointers.size === 1) {
@@ -2023,7 +2058,8 @@
       const midX = (pts[0].x + pts[1].x) * 0.5;
       const midY = (pts[0].y + pts[1].y) * 0.5;
       if (dist > 8 && pinch) {
-        view.mpp = Math.max(0.35, Math.min(2000, pinch.startMpp * (pinch.startDist / dist)));
+        view.mpp = pinch.startMpp * (pinch.startDist / dist);
+        clampView();
         view.cx = pinch.anchorMx - (midX - cssW * 0.5) * view.mpp;
         view.cy = pinch.anchorMy + (midY - cssH * 0.5) * view.mpp;
         clampView();
@@ -2101,7 +2137,8 @@
     const [mxBefore, myBefore] = screenToMerc(pos.x, pos.y);
     const dy = Math.max(-120, Math.min(120, e.deltaY));
     const scale = Math.exp(dy * (e.ctrlKey ? 0.01 : 0.0022));
-    view.mpp = Math.max(0.35, Math.min(2000, view.mpp * scale));
+    view.mpp *= scale;
+    clampView();
     view.cx = mxBefore - (pos.x - cssW * 0.5) * view.mpp;
     view.cy = myBefore + (pos.y - cssH * 0.5) * view.mpp;
     clampView();
@@ -2195,8 +2232,8 @@
     const days = WX.getDailySummaries();
     dailyEl.innerHTML = days.map((d) =>
       `<div class="listRow dayRow" data-wx-day="${d.dateStr}">` +
-      `<div><b>${d.icon} ${d.dateStr}</b><div style="font-size:11px;color:#93b4c8;">Wind ${Math.round(d.maxWindKt)}kt (G${Math.round(d.maxGustKt)}) ${compassDir(d.domFromDeg)} · Swell ${d.maxSwellM.toFixed(1)}m</div></div>` +
-      `<div style="text-align:right;"><span class="tag">${d.rainMm > 0.2 ? `${d.rainMm.toFixed(1)}mm` : 'Dry'}</span></div>` +
+      `<div><b>${d.icon} ${d.dateStr}</b><div style="font-size:11px;color:#93b4c8;">Wind ${U.s('wind', d.maxWindKt)} (G${U.f('wind', d.maxGustKt)}) ${compassDir(d.domFromDeg)} · Swell ${U.s('height', d.maxSwellM)}</div></div>` +
+      `<div style="text-align:right;"><span class="tag">${d.rainMm > 0.2 ? U.s('rain', d.rainMm) : 'Dry'}</span></div>` +
       `</div>`
     ).join('');
 
@@ -2490,7 +2527,7 @@
     document.getElementById('btnRoute').classList.toggle('active', open);
     if (open) {
       routeStartUtcMs = getSelectedUtcMs();
-      document.getElementById('routeSpeedInput').value = routeSpeedKmh;
+      document.getElementById('routeSpeedInput').value = U.f('boat', routeSpeedKmh, 1);
       recomputeRoute(false);
     } else {
       selectedHazardIdx = -1;
@@ -2513,7 +2550,8 @@
     recomputeRoute(false);
   });
   document.getElementById('routeSpeedInput').addEventListener('change', (e) => {
-    routeSpeedKmh = Math.max(2, Math.min(12, parseFloat(e.target.value) || 5.5));
+    routeSpeedKmh = Math.max(2, Math.min(12, U.back('boat', parseFloat(e.target.value)) || 5.5));
+    e.target.value = U.f('boat', routeSpeedKmh, 1);
     localStorage.setItem('palau_paddle_kmh', String(routeSpeedKmh));
     recomputeRoute(false);
   });
@@ -2858,7 +2896,7 @@
     e.target.value = '';
   });
 
-  // ===== v16 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
+  // ===== v17 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
   const $ = (id) => document.getElementById(id);
   const sheet = $('hudBottom');
   let nDays = [1, 3, 5].includes(Number(localStorage.getItem('paddle_days'))) ? Number(localStorage.getItem('paddle_days')) : 3;
@@ -2897,14 +2935,25 @@
     return [solarNoon - half, solarNoon + half];
   }
 
-  // 0 good, 1 caution, 2 poor, null = no forecast (never shown as good)
-  function rate(p) {
+  // Paddle rating: 0 good, 1 caution, 2 poor, null = no forecast (never shown as good)
+  // [caution limit, poor limit] in kt and m
+  const LIMITS = { wind: [12, 18], gust: [18, 25], wave: [0.5, 1.0], cur: [0.8, 1.4] };
+  const RATING = ['Good', 'Caution', 'Poor'], RATING_COL = ['#34d399', '#fbbf24', '#f87171'];
+  function assess(p) {
     if (!p.wx) return null;
-    const w = p.wx;
-    if (w.windKt >= 18 || w.gustKt >= 25 || w.waveH >= 1.0 || p.kt >= 1.4 || w.wxCode >= 95 || w.ripRisk === 'standing') return 2;
-    if (w.windKt >= 12 || w.gustKt >= 18 || w.waveH >= 0.5 || p.kt >= 0.8 || w.ripRisk === 'steep') return 1;
-    return 0;
+    const w = p.wx, why = [];
+    let level = 0;
+    const add = (l, text) => { if (l) { level = Math.max(level, l); why.push(text); } };
+    const over = (x, k) => (x >= LIMITS[k][1] ? 2 : x >= LIMITS[k][0] ? 1 : 0);
+    add(over(w.windKt, 'wind'), `wind ${U.s('wind', w.windKt)}`);
+    add(over(w.gustKt, 'gust'), `gusts ${U.s('wind', w.gustKt)}`);
+    add(over(w.waveH, 'wave'), `waves ${U.s('height', w.waveH)}`);
+    add(over(p.kt || 0, 'cur'), `current ${U.s('cur', p.kt || 0)}`);
+    add(w.wxCode >= 95 ? 2 : 0, 'thunderstorm');
+    add(w.ripRisk === 'standing' ? 2 : w.ripRisk === 'steep' ? 1 : 0, 'wind against tide');
+    return { level, why };
   }
+  function rate(p) { const a = assess(p); return a && a.level; }
 
   // One window (1, 3 or 5 days) at the chosen point: tide every 30 min, weather less often
   function sampleAt(a, utc, wc, ws) {
@@ -2969,13 +3018,26 @@
 
   function drawChart(sr) {
     const cv = $('chart'), full = sheet.dataset.snap === 'full';
-    const HEAD = 12, windH = full ? 170 : 60, tideH = full ? 90 : 34, curH = full ? 52 : 0, rainH = full ? 40 : 0;
-    const h = HEAD + windH + tideH + curH + rainH;
+    const HEAD = 12, windH = full ? 130 : 46, seaH = full ? 140 : 48, curH = full ? 52 : 0, rainH = full ? 40 : 0;
+    const h = HEAD + windH + seaH + curH + rainH;
     const w = Math.max(240, Math.round(cv.parentNode.clientWidth));
     if (w !== chartCssW || h !== chartCssH) { cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + 'px'; chartCssW = w; chartCssH = h; }
     const c = cv.getContext('2d');
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     const X = (utc) => (utc - sr.t0) / sr.span * w;
+    const line = (list, get, Y, color, width) => {
+      c.beginPath(); let pen = false;
+      for (const p of list) { const v = get(p); if (v === null) { pen = false; continue; } c[pen ? 'lineTo' : 'moveTo'](X(p.utc), Y(v)); pen = true; }
+      c.strokeStyle = color; c.lineWidth = width; c.stroke();
+    };
+    const area = (list, get, Y, floor, color) => {
+      if (!list.length) return;
+      c.beginPath(); c.moveTo(X(list[0].utc), floor);
+      for (const p of list) c.lineTo(X(p.utc), Y(get(p)));
+      c.lineTo(X(list[list.length - 1].utc), floor); c.fillStyle = color; c.fill();
+    };
+    const note = (text, y) => { c.fillStyle = '#6b7280'; c.font = '600 10px -apple-system, sans-serif'; c.textAlign = 'center'; c.fillText(text, w / 2, y); };
+    const divider = (y) => { c.fillStyle = 'rgba(90,100,130,.3)'; c.fillRect(0, y, w, 1); };
 
     // Night / day / twilight bands
     c.fillStyle = '#d8ddfa'; c.fillRect(0, 0, w, h);
@@ -2993,87 +3055,77 @@
       c.font = '400 10px -apple-system, sans-serif'; c.fillText(` ${dt.getUTCDate()}${nDays < 5 ? ' ' + WK_MONTHS[dt.getUTCMonth()] : ''}`, x + adv, 10);
     }
 
-    // Wind arrows over a wave-height area
+    // Panel 1: wind
     const wx = sr.wxs.filter((p) => p.wx);
     let top = HEAD;
-    const base = top + windH, inner = windH - (full ? 16 : 4);
-    const topWind = Math.max(0, ...wx.map((p) => kmh(p.wx.windKt))), topWave = Math.max(0, ...wx.map((p) => p.wx.waveH));
-    const wMax = [30, 60, 90, 150].find((m) => topWind <= m * 0.92) || 150;
-    const hMax = [1.5, 3, 6, 12].find((m) => topWave <= m * 0.92) || 12;
-    const Yw = (v) => base - v / wMax * inner, Yh = (v) => base - v / hMax * inner;
+    let base = top + windH;
     if (wx.length) {
-      c.beginPath(); c.moveTo(X(wx[0].utc), base);
-      wx.forEach((p) => c.lineTo(X(p.utc), Yh(p.wx.waveH)));
-      c.lineTo(X(wx[wx.length - 1].utc), base); c.fillStyle = 'rgba(82,101,132,.34)'; c.fill();
-      c.beginPath(); wx.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(p.utc), Yh(p.wx.waveH)));
-      c.strokeStyle = '#16324f'; c.lineWidth = 2; c.stroke();
-    }
-    for (const f of full ? [1 / 3, 2 / 3, 1] : [2 / 3]) {
-      const y = base - f * inner;
-      c.fillStyle = 'rgba(90,100,130,.18)'; c.fillRect(0, y, w, 1);
-      pill(c, `${Math.round(wMax * f)}km/h`, 2, y, false);
-      pill(c, `${+(hMax * f).toFixed(1)}m`, w - 2, y, true);
-    }
-    if (wx.length) {
-      c.beginPath(); wx.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(p.utc), Yw(kmh(p.wx.windKt))));
-      c.strokeStyle = '#5aa0e6'; c.lineWidth = 1.5; c.stroke();
-      const gap = (full ? 17 : 13), size = full ? (nDays === 5 ? 0.85 : 1) : (nDays === 5 ? 0.62 : 0.72);
+      const peak = Math.max(...wx.map((p) => U.v('wind', p.wx.windKt)));
+      const step = [2, 5, 10, 15, 20, 25, 30, 50].find((n) => n * 3 * 0.92 >= peak) || 60;
+      const wMax = step * 3, inner = windH - 10, Y = (v) => base - 4 - v / wMax * inner;
+      for (const n of full ? [1, 2, 3] : [2]) {
+        c.fillStyle = 'rgba(90,100,130,.18)'; c.fillRect(0, Y(step * n), w, 1);
+        pill(c, `${step * n} ${U.lab('wind')}`, 2, Y(step * n), false);
+      }
+      const get = (p) => U.v('wind', p.wx.windKt);
+      line(wx, get, Y, '#5aa0e6', 1.5);
+      const gap = full ? 17 : 13, size = full ? (nDays === 5 ? 0.85 : 1) : (nDays === 5 ? 0.6 : 0.7);
       let last = -99;
       for (const p of wx) {
         const x = X(p.utc);
         if (x - last < gap || x < 5 || x > w - 5) continue;
         last = x;
-        arrow(c, x, Math.max(top + 7, Math.min(base - 6, Yw(kmh(p.wx.windKt)))), p.wx.windToDeg, size, windColor(kmh(p.wx.windKt)));
+        arrow(c, x, Math.max(top + 6, Math.min(base - 8, Y(get(p)))), p.wx.windToDeg, size, windColor(kmh(p.wx.windKt)));
       }
-    } else {
-      c.fillStyle = '#6b7280'; c.font = '600 11px -apple-system, sans-serif'; c.textAlign = 'center';
-      c.fillText('No forecast for these days · tap Weather', w / 2, top + windH / 2);
-    }
+    } else note('No forecast for these days · tap Weather', top + windH / 2);
+    // Paddle rating strip
     const cols = ['#34d399', '#fbbf24', '#f87171'];
-    const step = sr.wxs.length > 1 ? w / (sr.wxs.length - 1) : w;
-    sr.wxs.forEach((p) => { const r = rate(p); if (r !== null) { c.fillStyle = cols[r]; c.fillRect(X(p.utc) - step / 2, base - 3, step + 0.5, 3); } });
+    const stepW = sr.wxs.length > 1 ? w / (sr.wxs.length - 1) : w;
+    sr.wxs.forEach((p) => { const r = rate(p); if (r !== null) { c.fillStyle = cols[r]; c.fillRect(X(p.utc) - stepW / 2, base - 3, stepW + 0.5, 3); } });
 
-    // Tide curve
-    top = base;
-    c.fillStyle = 'rgba(90,100,130,.3)'; c.fillRect(0, top, w, 1);
-    const have = sr.pts.filter((p) => p.tide !== null);
-    if (have.length) {
-      let lo = Math.min(...have.map((p) => p.tide)), hi = Math.max(...have.map((p) => p.tide));
-      if (hi - lo < 0.4) hi = lo + 0.4;
-      const pad = full ? 14 : 10, floor = top + tideH;
-      const Y = (v) => floor - pad - (v - lo) / (hi - lo) * (tideH - 2 * pad);
-      c.beginPath(); c.moveTo(X(have[0].utc), floor);
-      have.forEach((p) => c.lineTo(X(p.utc), Y(p.tide)));
-      c.lineTo(X(have[have.length - 1].utc), floor); c.fillStyle = 'rgba(70,150,225,.28)'; c.fill();
-      c.beginPath(); have.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(p.utc), Y(p.tide)));
-      c.strokeStyle = '#2f7fd0'; c.lineWidth = 2; c.stroke();
-      c.font = '700 9px -apple-system, sans-serif'; c.textAlign = 'center'; c.fillStyle = '#1e3a5f';
-      for (let i = 1; i < have.length - 1; i++) {
-        const a = have[i - 1].tide, v = have[i].tide, b = have[i + 1].tide;
-        const isHi = v > a && v >= b, isLo = v < a && v <= b;
-        if (!isHi && !isLo) continue;
-        const label = nDays === 1 ? `${v.toFixed(1)}m ${hm(have[i].utc)}` : nDays === 3 && full ? `${v.toFixed(1)} ${hm(have[i].utc)}` : nDays === 3 ? hm(have[i].utc) : full ? v.toFixed(1) : '';
-        if (label) c.fillText(label, Math.max(18, Math.min(w - 18, X(have[i].utc))), isHi ? Y(v) - 3 : Y(v) + 9);
-      }
-    } else {
-      c.fillStyle = '#6b7280'; c.font = '600 10px -apple-system, sans-serif'; c.textAlign = 'center';
-      c.fillText('No tide model here', w / 2, top + tideH / 2 + 3);
+    // Panel 2: tide and waves on one height scale
+    top = base; base = top + seaH;
+    divider(top);
+    const tides = sr.pts.filter((p) => p.tide !== null);
+    const tv = (p) => U.v('height', p.tide), wv = (p) => U.v('height', p.wx.waveH);
+    const lo = Math.min(0, ...tides.map(tv));
+    const hi = Math.max(U.v('height', 1), ...tides.map(tv), ...wx.map(wv));
+    const padTop = full ? 16 : 10, padBot = full ? 14 : 9;
+    const Y = (v) => base - padBot - (v - lo) / (hi - lo) * (seaH - padTop - padBot);
+    const grid = [0.5, 1, 2, 5, 10].find((n) => n * 3 >= hi) || 10;
+    for (let v = grid; v <= hi; v += grid) {
+      c.fillStyle = 'rgba(90,100,130,.18)'; c.fillRect(0, Y(v), w, 1);
+      pill(c, `${v} ${U.lab('height')}`, w - 2, Y(v), true);
+      if (!full) break;
     }
-    top += tideH;
+    area(wx, wv, Y, Y(Math.max(0, lo)), 'rgba(124,58,237,.22)');
+    line(wx, wv, Y, '#7c3aed', 2);
+    area(tides, tv, Y, base, 'rgba(70,150,225,.18)');
+    line(tides, tv, Y, '#1d7ad6', 2);
+    c.font = '700 9px -apple-system, sans-serif'; c.textAlign = 'center'; c.fillStyle = '#1e3a5f';
+    for (let i = 1; i < tides.length - 1; i++) {
+      const a = tides[i - 1].tide, v = tides[i].tide, b = tides[i + 1].tide;
+      const isHi = v > a && v >= b, isLo = v < a && v <= b;
+      if ((!isHi && !isLo) || (!full && !isHi)) continue;
+      const t = U.f('height', v), at = hm(tides[i].utc);
+      const label = nDays === 1 ? `${t} ${U.lab('height')} ${at}` : nDays === 3 ? (full ? `${t} ${at}` : at) : full ? t : '';
+      if (label) c.fillText(label, Math.max(20, Math.min(w - 20, X(tides[i].utc))), isHi ? Y(tv(tides[i])) - 3 : Math.min(base - 1, Y(tv(tides[i])) + 9));
+    }
+    if (!tides.length) note('No tide model here', top + seaH / 2 + 3);
+    top = base;
 
     if (full) {
-      const strip = (title, th, get, color, min, bars) => {
-        c.fillStyle = 'rgba(90,100,130,.3)'; c.fillRect(0, top, w, 1);
-        const src = bars ? sr.wxs : sr.pts, max = Math.max(min, ...src.map((p) => get(p) || 0)), floor = top + th - 3;
-        const Y = (v) => floor - v / max * (th - 18);
-        c.strokeStyle = color; c.fillStyle = color; c.lineWidth = 2;
-        if (bars) src.forEach((p) => { const v = get(p); if (v > 0.05) c.fillRect(X(p.utc) - 2, Y(v), 4, floor - Y(v)); });
-        else { c.beginPath(); let pen = false; src.forEach((p) => { const v = get(p); if (v === null) { pen = false; return; } c[pen ? 'lineTo' : 'moveTo'](X(p.utc), Y(v)); pen = true; }); c.stroke(); }
-        pill(c, `${title} · max ${max === min && !src.some((p) => get(p) > 0) ? '0' : Math.max(0, ...src.map((p) => get(p) || 0)).toFixed(1)}`, 2, top + 8, false);
+      const strip = (title, th, list, get, color, min, bars, d) => {
+        divider(top);
+        const max = Math.max(0, ...list.map((p) => get(p) || 0)), floor = top + th - 3;
+        const sy = (v) => floor - v / Math.max(min, max) * (th - 18);
+        if (bars) { c.fillStyle = color; list.forEach((p) => { const v = get(p); if (v > 0) c.fillRect(X(p.utc) - 2, sy(v), 4, floor - sy(v)); }); }
+        else line(list, get, sy, color, 2);
+        pill(c, `${title} · max ${max.toFixed(d)}`, 2, top + 8, false);
         top += th;
       };
-      strip('Current kt', curH, (p) => p.kt, '#0f9d6c', 1, false);
-      strip('Rain mm/h', rainH, (p) => (p.wx ? p.wx.precipMm : 0), '#3b82f6', 4, true);
+      strip(`Current ${U.lab('cur')}`, curH, sr.pts, (p) => (p.kt === null ? null : U.v('cur', p.kt)), '#0f9d6c', U.v('cur', 1), false, 1);
+      strip(`Rain ${U.lab('rain')}/h`, rainH, sr.wxs, (p) => (p.wx && p.wx.precipMm > 0.05 ? U.v('rain', p.wx.precipMm) : 0), '#3b82f6', U.v('rain', 4), true, U.key('rain') === 'in' ? 2 : 1);
     }
 
     // Selected time marker
@@ -3128,12 +3180,15 @@
     const p = wxAt(a, sampleAt(a, utc, wc, ws)), later = sampleAt(a, utc + 900000, wc, ws);
     const d = new Date(utc + RG.off(utc));
     $('placeName').textContent = a.label;
-    $('placeSub').textContent = !H ? `No ${reg.name} pack · More → Offline packs` : `${WK_DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${WK_MONTHS[d.getUTCMonth()]} ${hm(utc)} ${reg.abbr}`;
+    const rating = assess(p);
+    $('placeSub').innerHTML = !H ? `No ${reg.name} pack · More → Offline packs`
+      : `${rating ? `<b style="color:${RATING_COL[rating.level]}">● ${RATING[rating.level]}</b> · ` : ''}${WK_DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${hm(utc)} ${reg.abbr}`;
     const set = (id, v) => { $(id).textContent = v; };
-    set('tTide', p.tide === null ? '—' : `${p.tide.toFixed(1)}m${later.tide > p.tide ? '↑' : '↓'}`);
-    set('tWind', p.wx ? `${Math.round(kmh(p.wx.windKt))} ${compassDir(p.wx.windFromDeg)}` : '—');
-    set('tWave', p.wx && !p.wx.land ? `${p.wx.waveH.toFixed(1)}m` : '—');
-    set('tCur', p.kt === null ? '—' : `${p.kt.toFixed(1)}kt ${compassDir(Math.atan2(p.u, p.v) * 180 / Math.PI)}`);
+    set('lTide', `Tide ${U.lab('height')}`); set('lWind', `Wind ${U.lab('wind')}`); set('lWave', `Wave ${U.lab('height')}`); set('lCur', `Cur ${U.lab('cur')}`);
+    set('tTide', p.tide === null ? '—' : `${U.f('height', p.tide)}${later.tide > p.tide ? '↑' : '↓'}`);
+    set('tWind', p.wx ? `${U.f('wind', p.wx.windKt)} ${compassDir(p.wx.windFromDeg)}` : '—');
+    set('tWave', p.wx && !p.wx.land ? U.f('height', p.wx.waveH) : '—');
+    set('tCur', p.kt === null ? '—' : `${U.f('cur', p.kt)} ${compassDir(Math.atan2(p.u, p.v) * 180 / Math.PI)}`);
     document.querySelectorAll('#daySeg button').forEach((b) => b.classList.toggle('on', Number(b.dataset.n) === nDays));
     renderDays();
     drawChart(sr);
@@ -3143,15 +3198,16 @@
     let nav = 'Turn on GPS';
     if (gpsPt) {
       const m = window.PalauRouteEngine.haversineM(gpsPt.lat, gpsPt.lon, a.lat, a.lon);
-      nav = `${(m / 1000).toFixed(2)} km @ ${Math.round(window.PalauRouteEngine.bearingDeg(gpsPt.lat, gpsPt.lon, a.lat, a.lon))}°`;
+      nav = `${U.dist(m)} @ ${Math.round(window.PalauRouteEngine.bearingDeg(gpsPt.lat, gpsPt.lon, a.lat, a.lon))}°`;
     }
     $('infoList').innerHTML =
+      `<div class="wide"><i>Paddle rating (coloured line under the wind graph)</i>${rating ? `<b style="color:${RATING_COL[rating.level]}">${RATING[rating.level]}</b>${rating.why.length ? ': ' + rating.why.join(', ') : ': within all limits'}` : 'No forecast for this time'}</div>` +
       cell('Best paddle window', bestWindow(sr, sun)) +
       cell('Daylight', `${hm(sun[0])} – ${hm(sun[1])}`) +
-      cell('Gusts / swell', p.wx ? `${Math.round(kmh(p.wx.gustKt))} km/h · ${p.wx.swellH.toFixed(1)} m @ ${p.wx.swellT.toFixed(0)}s` : '—') +
-      cell('Sky', p.wx ? `${p.wx.wxIcon} ${p.wx.wxDesc}, ${p.wx.tempC.toFixed(0)}°C` : '—') +
+      cell('Gusts / swell', p.wx ? `${U.s('wind', p.wx.gustKt)} · ${U.s('height', p.wx.swellH)} @ ${p.wx.swellT.toFixed(0)}s` : '—') +
+      cell('Sky', p.wx ? `${p.wx.wxIcon} ${p.wx.wxDesc}, ${U.s('temp', p.wx.tempC)}` : '—') +
       cell('Rain / pressure', p.wx ? `${Math.round(p.wx.precipProb)}% · ${Math.round(p.wx.pressureHpa)} hPa` : '—') +
-      cell('Depth now', p.depth === null ? '—' : `${p.depth.toFixed(1)} m`) +
+      cell('Depth now', p.depth === null ? '—' : U.s('height', p.depth)) +
       cell('From me', nav) +
       cell('Position', `${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}`);
   }
@@ -3180,8 +3236,9 @@
     const f = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
     const utc = Math.min(series.t0 + series.span - 900000, series.t0 + Math.round(f * series.span / 900000) * 900000);
     setMapClockFromUtcMs(utc);
-    onTimeChanged(true);
+    if (!scrubRaf) scrubRaf = requestAnimationFrame(() => { scrubRaf = 0; onTimeChanged(false); });
   }
+  let scrubRaf = 0;
   let g = null;
   function gStart(x, y, target) {
     g = { x, y, target, mode: null, h: sheet.offsetHeight, lastY: y, lastT: performance.now(), vel: 0 };
@@ -3210,7 +3267,7 @@
   }
   function gEnd(x, e) {
     if (!g) return;
-    const { mode, target, h } = g, order = ['mini', 'half', 'full'], s = snapHeights();
+    const { mode, target } = g, order = ['mini', 'half', 'full'], s = snapHeights();
     if (mode === 'drag') {
       sheet.classList.remove('dragging');
       const now = sheet.offsetHeight, flick = Math.abs(g.vel) > 0.45 && performance.now() - g.lastT < 90;
@@ -3219,8 +3276,9 @@
       setSnap(pick);
     } else if (!mode) {
       if (target.id === 'grab') setSnap(order[(order.indexOf(sheet.dataset.snap) + 1) % 3]);
-      else if (target.id === 'chart') scrubAt(x);
+      else if (target.id === 'chart') { scrubAt(x); setTimeout(() => onTimeChanged(true), 60); }
     }
+    if (mode === 'scrub') onTimeChanged(true);
     // a swipe that began on a button must not also press it
     if (mode === 'drag' && e.cancelable) e.preventDefault();
     g = null;
@@ -3239,12 +3297,15 @@
     uiRefresh();
   }));
 
+  let snapBeforeMore = null;
   function setTab(t) {
+    if (t === 'more' && uiTab !== 'more') { snapBeforeMore = sheet.dataset.snap; setSnap('full'); }
+    else if (t !== 'more' && uiTab === 'more' && snapBeforeMore) { setSnap(snapBeforeMore); snapBeforeMore = null; }
     uiTab = t;
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
     document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.id === `pane-${t}`));
     if (routeMode !== (t === 'route')) toggleRoutePanel(t === 'route');
-    if (sheet.dataset.snap === 'mini') setSnap('half'); else uiRefresh();
+    if (sheet.dataset.snap === 'mini' && t !== 'more') setSnap('half'); else uiRefresh();
   }
   document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
@@ -3338,9 +3399,10 @@
   function renderPaddle() {
     const E = window.PalauRouteEngine, now = Date.now();
     const sogMs = gpsPt ? gpsPt.sogKt / KT_PER_MS : 0;
-    $('pSog').textContent = gpsPt ? (sogMs * 3.6).toFixed(1) : '—';
+    $('pSogL').textContent = `Speed ${U.lab('boat')}`; $('pDistL').textContent = `Distance ${U.lab('dist')}`;
+    $('pSog').textContent = gpsPt ? U.f('boat', sogMs * 3.6) : '—';
     $('pCog').textContent = gpsPt && Number.isFinite(gpsPt.cogDeg) && gpsPt.sogKt > 0.3 ? `${Math.round(gpsPt.cogDeg)}°` : '—';
-    $('pDist').textContent = (track.distM / 1000).toFixed(2);
+    $('pDist').textContent = U.f('dist', track.distM);
     $('pRec').textContent = track.on ? '■ Stop paddle' : '● Start paddle';
     $('pRec').className = `btn ${track.on ? 'bad' : 'good'}`;
     $('pAwake').classList.toggle('active', wantAwake);
@@ -3355,8 +3417,8 @@
       let rest = m;
       for (let i = wpIdx; i < routePoints.length - 1; i++) rest += E.haversineM(routePoints[i].lat, routePoints[i].lon, routePoints[i + 1].lat, routePoints[i + 1].lon);
       const speed = sogMs > 0.5 ? sogMs : routeSpeedKmh / 3.6;
-      html += cell(`Waypoint ${wpIdx + 1}/${routePoints.length}`, `<b>${Math.round(E.bearingDeg(gpsPt.lat, gpsPt.lon, t.lat, t.lon))}°</b> · ${m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(2) + ' km'}`);
-      html += cell('Route left / ETA', `${(rest / 1000).toFixed(2)} km · ${hm(now + rest / speed * 1000)}`);
+      html += cell(`Waypoint ${wpIdx + 1}/${routePoints.length}`, `<b>${Math.round(E.bearingDeg(gpsPt.lat, gpsPt.lon, t.lat, t.lon))}°</b> · ${U.dist(m)}`);
+      html += cell('Route left / ETA', `${U.dist(rest)} · ${hm(now + rest / speed * 1000)}`);
     } else {
       html += cell('Waypoint', routePoints.length ? 'Waiting for GPS' : 'Add one in Route tab') + cell('ETA', '—');
     }
@@ -3366,11 +3428,11 @@
         const wc = new Float64Array(6), ws = new Float64Array(6);
         computeWeightsAtUtcMs(now, wc, ws);
         const fl = sampleFlowMercAtWeights(gpsPt.mx, gpsPt.my, wc, ws);
-        if (fl) { u = fl[0]; v = fl[1]; eta = sampleEtaMsl(gpsPt.mx, gpsPt.my, wc, ws); cur = `${(Math.hypot(u, v) * KT_PER_MS).toFixed(1)} kt to ${compassDir(Math.atan2(u, v) * 180 / Math.PI)}`; }
+        if (fl) { u = fl[0]; v = fl[1]; eta = sampleEtaMsl(gpsPt.mx, gpsPt.my, wc, ws); cur = `${U.s('cur', Math.hypot(u, v) * KT_PER_MS)} to ${compassDir(Math.atan2(u, v) * 180 / Math.PI)}`; }
       }
       const s = WX.isUtcCovered(now) ? WX.sampleAtMerc(gpsPt.mx, gpsPt.my, now, eta, u, v) : null;
       html += cell('Current here now', cur);
-      html += cell('Wind / waves now', s && s.valid ? `${Math.round(kmh(s.windKt))} km/h ${compassDir(s.windFromDeg)} · ${s.waveH.toFixed(1)} m` : 'No forecast');
+      html += cell('Wind / waves now', s && s.valid ? `${U.s('wind', s.windKt)} ${compassDir(s.windFromDeg)} · ${U.s('height', s.waveH)}` : 'No forecast');
     }
     const at = gpsPt || anchor(), sun = sunTimes(dayStart(now), at.lat, at.lon), left = (sun[1] - now) / 60000;
     html += cell('Sunset', `${hm(sun[1])}${left > 0 ? ` · ${Math.floor(left / 60)}h ${Math.floor(left % 60)}m` : ' · dark'}`);
@@ -3411,6 +3473,37 @@
     uiRefresh();
   });
   setInterval(() => { if (uiTab === 'paddle') uiRefresh(); }, 5000);
+
+  // --- Zoom buttons and page-zoom guard (iOS can zoom the whole page and leave you stuck) ---
+  function zoomBy(factor) {
+    view.mpp *= factor; clampView();
+    gpsFollow = false; renderStaticLayers();
+  }
+  $('fabIn').addEventListener('click', () => zoomBy(0.5));
+  $('fabOut').addEventListener('click', () => zoomBy(2));
+  for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, (e) => e.preventDefault(), { passive: false });
+  document.addEventListener('touchmove', (e) => { if (e.touches.length > 1 && e.cancelable) e.preventDefault(); }, { passive: false, capture: true });
+  document.addEventListener('dblclick', (e) => e.preventDefault(), { passive: false });
+  const resetGestures = () => { pointers.clear(); pinch = null; g = null; };
+  window.addEventListener('blur', resetGestures);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) resetGestures(); });
+
+  // --- Units ---
+  function syncSpeedInput() {
+    const el = $('routeSpeedInput');
+    el.min = U.f('boat', 2, 1); el.max = U.f('boat', 12, 1); el.step = 0.1; el.value = U.f('boat', routeSpeedKmh, 1);
+    $('routeSpeedUnit').textContent = U.lab('boat');
+  }
+  $('unitList').innerHTML = Object.entries(U.KINDS).map(([k, [title, opts]]) =>
+    `<label><span>${title}</span><select data-unit="${k}">${Object.entries(opts).map(([v, o]) => `<option value="${v}"${U.key(k) === v ? ' selected' : ''}>${o[0]}</option>`).join('')}</select></label>`).join('');
+  $('unitList').addEventListener('change', (e) => {
+    U.set(e.target.dataset.unit, e.target.value);
+    syncSpeedInput(); updateLegend(); drawUIOverlay();
+    if (routePoints.length >= 2) recomputeRoute(false);
+    uiRefresh();
+  });
+  $('ratingHelp').textContent = `Good, Caution or Poor. Caution from: wind ${LIMITS.wind[0]} kt, gusts ${LIMITS.gust[0]} kt, waves ${LIMITS.wave[0]} m, current ${LIMITS.cur[0]} kt, or wind against tide. Poor from: wind ${LIMITS.wind[1]} kt, gusts ${LIMITS.gust[1]} kt, waves ${LIMITS.wave[1]} m, current ${LIMITS.cur[1]} kt, or thunderstorms. It does not consider wind direction (offshore wind) or swell period.`;
+  syncSpeedInput(); updateLegend();
   if (track.on) setTimeout(startGps, 500);
 
   // --- Boot Sequence ---

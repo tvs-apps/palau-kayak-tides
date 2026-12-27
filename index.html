@@ -299,7 +299,7 @@
   .chkRow { font-size: 12.5px; display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin: 8px 0; line-height: 1.35; }
   .chkRow input[type="checkbox"] { width: 18px; height: 18px; margin-top: 1px; flex-shrink: 0; }
 
-  /* ===== v16 Paddle UI ===== */
+  /* ===== v17 Paddle UI ===== */
   :root { --region: #2dd4bf; --hud-bot-h: 230px; }
   :root[data-region="tas"] { --region: #fb923c; }
   #hudTop, #legacyDock, #tapCard, #gpsPill, #popBackdrop, #popMode, #popMap, #popTools { display: none !important; }
@@ -390,6 +390,15 @@
   .placeRow { height: 29px; }
   #hudBottom:not([data-snap="full"]) #pane-now { overflow: hidden; }
   #daySeg button { height: 26px; }
+  html, body { touch-action: pan-x pan-y; overscroll-behavior: none; }
+  #topBar, #fabs, #legend { touch-action: none; }
+  button, select, input { touch-action: manipulation; }
+  #readout i.dTide::before, #readout i.dWave::before { content: "● "; color: #3b9ae8; }
+  #readout i.dWave::before { color: #a78bfa; }
+  .infoList .wide { grid-column: 1 / -1; }
+  #unitList label { display: flex; justify-content: space-between; align-items: center; font-size: 13px; margin-bottom: 5px; }
+  #unitList select { width: 120px; }
+  #pane-more h3 { font-size: 11px; text-transform: uppercase; color: var(--muted); margin: 8px 0 6px; }
 </style>
 </head>
 <body>
@@ -472,7 +481,7 @@
     <button id="btnPacks" class="btn">📦 Offline Map Packs</button>
   </div>
   <div class="popFooter">
-    <span id="appVerText">v17 · Dec 28 07:25</span>
+    <span id="appVerText">v18 · Dec 28 07:54</span>
     <button id="btnCheckUpdate" class="btn sm" style="min-height:26px;padding:2px 8px;font-size:11px;">↻ Update</button>
   </div>
 </div>
@@ -512,7 +521,7 @@
     <div class="routeRow">
       <label style="font-size:11.5px;color:var(--muted);">Speed:</label>
       <input id="routeSpeedInput" type="number" min="2" max="12" step="0.5" value="5.5" style="width:62px;min-height:30px;padding:3px 6px;font-size:14px;" />
-      <span style="font-size:11.5px;color:var(--muted);">km/h</span>
+      <span id="routeSpeedUnit" style="font-size:11.5px;color:var(--muted);">km/h</span>
       <span id="routeStartLabel" style="font-size:11.5px;color:var(--accent);font-weight:700;margin-left:4px;">Launch: —</span>
       <button id="btnRouteUseMapTime" class="btn sm" style="margin-left:auto;">Sync</button>
     </div>
@@ -746,7 +755,7 @@
   </div>
 </div>
 
-<!-- v16 Paddle UI -->
+<!-- v17 Paddle UI -->
 <div id="topBar">
   <div id="regionSeg" role="tablist" aria-label="Region">
     <button data-region="palau">Palau</button>
@@ -756,6 +765,8 @@
 </div>
 <div id="fabs">
   <button id="fabLayers" class="fab" aria-label="Map layers">◫</button>
+  <button id="fabIn" class="fab" aria-label="Zoom in">+</button>
+  <button id="fabOut" class="fab" aria-label="Zoom out">−</button>
   <button id="fabGps" class="fab" aria-label="My location">◎</button>
 </div>
 <div id="layerPanel"></div>
@@ -770,10 +781,10 @@
         <button id="uiNow" class="btn sm">Now</button>
       </div>
       <div id="readout">
-        <span><i>Tide</i><b id="tTide">—</b></span>
-        <span><i>Wind km/h</i><b id="tWind">—</b></span>
-        <span><i>Wave</i><b id="tWave">—</b></span>
-        <span><i>Cur</i><b id="tCur">—</b></span>
+        <span><i class="dTide" id="lTide">Tide</i><b id="tTide">—</b></span>
+        <span><i id="lWind">Wind</i><b id="tWind">—</b></span>
+        <span><i class="dWave" id="lWave">Wave</i><b id="tWave">—</b></span>
+        <span><i id="lCur">Cur</i><b id="tCur">—</b></span>
       </div>
       <div id="chartWrap"><canvas id="chart"></canvas></div>
       <div id="moreInfo">
@@ -790,9 +801,9 @@
     <section id="pane-route" class="pane"></section>
     <section id="pane-paddle" class="pane">
       <div class="big">
-        <div class="tile"><i>Speed km/h</i><b id="pSog">—</b></div>
+        <div class="tile"><i id="pSogL">Speed</i><b id="pSog">—</b></div>
         <div class="tile"><i>Heading</i><b id="pCog">—</b></div>
-        <div class="tile"><i>Distance km</i><b id="pDist">0.00</b></div>
+        <div class="tile"><i id="pDistL">Distance</i><b id="pDist">0.00</b></div>
       </div>
       <div class="btnRow">
         <button id="pRec" class="btn good">● Start paddle</button>
@@ -805,8 +816,13 @@
       <div id="pList" class="infoList"></div>
     </section>
     <section id="pane-more" class="pane">
+      <h3>Units</h3>
+      <div id="unitList"></div>
+      <h3>Offline data</h3>
       <div class="btnRow"><button id="mPacks" class="btn">Offline packs</button><button id="mPins" class="btn">Pins & GPX</button></div>
       <div class="btnRow"><button id="mWx" class="btn">Weather download</button><button id="mUpdate" class="btn">Update app</button></div>
+      <h3>Paddle rating</h3>
+      <p id="ratingHelp" style="font-size:12px;color:var(--muted);line-height:1.5"></p>
       <p style="font-size:12px;color:var(--muted);line-height:1.5">Model tides, currents and forecasts are estimates and have not been checked for every location. Confirm with official tide tables and the marine forecast before you launch, and carry your usual safety gear.</p>
     </section>
   </div>

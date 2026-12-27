@@ -102,14 +102,14 @@ window.PalauRouteEngine = (() => {
 
     const reasons = [];
     if (!holdable) reasons.push('Conditions rival paddle speed');
-    if (ripRisk === 'standing') reasons.push(`Standing pass rip (${waveH.toFixed(1)}m)`);
-    else if (ripRisk === 'steep') reasons.push(`Wind-vs-tide chop (${waveH.toFixed(1)}m)`);
-    if (oppKt >= 0.45) reasons.push(`Head tide ${oppKt.toFixed(2)} kt`);
-    if (crossKt >= 0.35) reasons.push(`Cross-tide ${crossKt.toFixed(2)} kt`);
-    if (headWindKt >= 14) reasons.push(`Headwind ${Math.round(headWindKt)} kt`);
-    if (waveH >= 0.80 && ripRisk === 'none') reasons.push(`Exposed waves ${waveH.toFixed(1)}m`);
-    if (curKt >= 0.80 && oppKt < 0.45 && crossKt < 0.35) reasons.push(`Fast push ${curKt.toFixed(2)} kt`);
-    if (shallow) reasons.push(`Shallow (${depthM.toFixed(1)}m)`);
+    if (ripRisk === 'standing') reasons.push(`Standing pass rip (${window.PaddleUnits.s('height', waveH)})`);
+    else if (ripRisk === 'steep') reasons.push(`Wind-vs-tide chop (${window.PaddleUnits.s('height', waveH)})`);
+    if (oppKt >= 0.45) reasons.push(`Head tide ${window.PaddleUnits.s('cur', oppKt)}`);
+    if (crossKt >= 0.35) reasons.push(`Cross-tide ${window.PaddleUnits.s('cur', crossKt)}`);
+    if (headWindKt >= 14) reasons.push(`Headwind ${window.PaddleUnits.s('wind', headWindKt)}`);
+    if (waveH >= 0.80 && ripRisk === 'none') reasons.push(`Exposed waves ${window.PaddleUnits.s('height', waveH)}`);
+    if (curKt >= 0.80 && oppKt < 0.45 && crossKt < 0.35) reasons.push(`Fast push ${window.PaddleUnits.s('cur', curKt)}`);
+    if (shallow) reasons.push(`Shallow (${window.PaddleUnits.s('height', depthM)})`);
 
     return {
       u, v, curMs, curKt, curKmh: curMs * KMH_PER_MS, curToDeg,
