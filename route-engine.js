@@ -276,5 +276,6 @@ window.PalauRouteEngine = (() => {
     };
   }
 
-  return { analyzeRoute, haversineM, bearingDeg };
+  const simulate = (points, kmh, startUtcMs, api) => simulatePass(points, Math.max(0.5, kmh / KMH_PER_MS), startUtcMs, api);
+  return { analyzeRoute, simulate, haversineM, bearingDeg };
 })();

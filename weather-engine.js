@@ -908,14 +908,15 @@ window.PalauWeather = (() => {
   }
 
   // --- Open-Meteo Live 7-Day Fetcher (No API Key Required) ---
-  async function fetchOpenMeteo(days = 7, onStatus = () => {}) {
+  async function fetchOpenMeteo(days = 7, onStatus = () => {}, regionId) {
+    const region = RG.LIST[regionId] || RG.cur();
     const wxCoords = [];
-    for (const lat of WX_LATS) for (const lon of WX_LONS) wxCoords.push({ lat, lon });
+    for (const lat of region.lats) for (const lon of region.lons) wxCoords.push({ lat, lon });
 
     const wxLatStr = wxCoords.map((p) => p.lat.toFixed(2)).join(',');
     const wxLonStr = wxCoords.map((p) => p.lon.toFixed(2)).join(',');
-    const mrLatStr = MARINE_PTS.map((p) => p.lat.toFixed(2)).join(',');
-    const mrLonStr = MARINE_PTS.map((p) => p.lon.toFixed(2)).join(',');
+    const mrLatStr = region.marine.map((p) => p.lat.toFixed(2)).join(',');
+    const mrLonStr = region.marine.map((p) => p.lon.toFixed(2)).join(',');
 
     const wxUrl =
       `https://api.open-meteo.com/v1/forecast?latitude=${wxLatStr}&longitude=${wxLonStr}` +
@@ -960,8 +961,8 @@ window.PalauWeather = (() => {
     }));
 
     const marinePts = mrArr.map((loc, idx) => ({
-      lat: MARINE_PTS[idx].lat,
-      lon: MARINE_PTS[idx].lon,
+      lat: region.marine[idx].lat,
+      lon: region.marine[idx].lon,
       wvH: round2(loc.hourly.wave_height),
       wvDir: round0(loc.hourly.wave_direction),
       wvT: round1(loc.hourly.wave_period),
@@ -978,7 +979,8 @@ window.PalauWeather = (() => {
       wxPts,
       marinePts,
     };
-    savePack(built);
+    if (region.id === RG.cur().id) savePack(built);
+    else localStorage.setItem(region.wxKey, JSON.stringify(built));
     return built;
   }
 
@@ -1168,6 +1170,10 @@ window.PalauWeather = (() => {
 
   return {
     setRegion,
+    fetchedAt: (id) => {
+      if (id === RG.cur().id) return pack ? pack.fetchedAtUtcMs : 0;
+      try { return JSON.parse(localStorage.getItem(RG.LIST[id].wxKey)).fetchedAtUtcMs || 0; } catch (_) { return 0; }
+    },
     rainAt: (mx, my, utcMs) => {
       if (!ensureSnapshotAt(utcMs)) return null;
       const [lon, lat] = mercToLonLat(mx, my);

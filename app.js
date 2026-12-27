@@ -1238,6 +1238,7 @@
     uiCtx.beginPath(); uiCtx.moveTo(bx, by + 4); uiCtx.lineTo(bx + barPx, by + 4); uiCtx.stroke();
     uiCtx.fillStyle = '#e2f1fa'; uiCtx.font = '700 10.5px sans-serif'; uiCtx.textAlign = 'right';
     uiCtx.fillText(scaleText, bx + barPx, by - 2);
+    uiDrawExtras();
   }
 
   function resetParticles() {
@@ -2896,13 +2897,14 @@
     e.target.value = '';
   });
 
-  // ===== v18 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
+  // ===== v19 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
   const $ = (id) => document.getElementById(id);
   const sheet = $('hudBottom');
   let nDays = [1, 3, 5].includes(Number(localStorage.getItem('paddle_days'))) ? Number(localStorage.getItem('paddle_days')) : 3;
   let winStart = null, lastTap = null;
   let uiRaf = 0, uiTab = 'now', series = null, chartCssW = 0, chartCssH = 0;
   const stash = {};
+  var uiLaunches, uiHome;
 
   function uiRefresh() { if (!uiRaf) uiRaf = requestAnimationFrame(() => { uiRaf = 0; uiRender(); }); }
 
@@ -2951,6 +2953,7 @@
     add(over(p.kt || 0, 'cur'), `current ${U.s('cur', p.kt || 0)}`);
     add(w.wxCode >= 95 ? 2 : 0, 'thunderstorm');
     add(w.ripRisk === 'standing' ? 2 : w.ripRisk === 'steep' ? 1 : 0, 'wind against tide');
+    if (isOffshore(p)) add(w.windKt >= 14 ? 2 : w.windKt >= 8 ? 1 : 0, `offshore wind ${U.s('wind', w.windKt)}`);
     return { level, why };
   }
   function rate(p) { const a = assess(p); return a && a.level; }
@@ -2970,6 +2973,7 @@
   function wxAt(a, p) {
     const s = WX.isUtcCovered(p.utc) ? WX.sampleAtMerc(a.mx, a.my, p.utc, p.eta, p.u, p.v) : null;
     p.wx = s && s.valid ? s : null;
+    p.lat = a.lat; p.lon = a.lon;
     return p;
   }
   function windowStart() {
@@ -3223,6 +3227,7 @@
   }
 
   function uiRender() {
+    checkScan();
     const reg = RG.cur();
     document.documentElement.dataset.region = reg.id;
     document.querySelectorAll('#regionSeg button').forEach((b) => b.classList.toggle('on', b.dataset.region === reg.id));
@@ -3242,7 +3247,7 @@
     $('placeName').textContent = a.label;
     const rating = assess(p);
     $('placeSub').innerHTML = !H ? `No ${reg.name} pack · More → Offline packs`
-      : `${rating ? `<b style="color:${RATING_COL[rating.level]}">● ${RATING[rating.level]}</b> · ` : ''}${WK_DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${hm(utc)} ${reg.abbr}`;
+      : `${rating ? `<b style="color:${RATING_COL[rating.level]}">● ${RATING[rating.level]}${isOffshore(p) ? ' offshore' : ''}</b> · ` : ''}${WK_DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${hm(utc)} ${reg.abbr}`;
     const set = (id, v) => { $(id).textContent = v; };
     set('lTide', `Tide ${U.lab('height')}`); set('lWind', `Wind ${U.lab('wind')}`); set('lWave', `Wave ${U.lab('height')}`); set('lCur', `Cur ${U.lab('cur')}`);
     set('tTide', p.tide === null ? '—' : `${U.f('height', p.tide)}${later.tide > p.tide ? '↑' : '↓'}`);
@@ -3261,7 +3266,7 @@
       nav = `${U.dist(m)} @ ${Math.round(window.PalauRouteEngine.bearingDeg(gpsPt.lat, gpsPt.lon, a.lat, a.lon))}°`;
     }
     $('infoList').innerHTML =
-      `<div class="wide"><i>Paddle rating (coloured line under the wind graph)</i>${rating ? `<b style="color:${RATING_COL[rating.level]}">${RATING[rating.level]}</b>${rating.why.length ? ': ' + rating.why.join(', ') : ': within all limits'}` : 'No forecast for this time'}</div>` +
+      `<div class="wide"><i>Paddle rating (coloured line under the wind graph)</i>${rating ? `<b style="color:${RATING_COL[rating.level]}">${RATING[rating.level]}</b>${rating.why.length ? ': ' + rating.why.join(', ') : ': within all limits'}` : 'No forecast for this time'}${launchNear(a.lat, a.lon) ? '' : '<br><small>Offshore wind not checked here. Set a launch point.</small>'}</div>` +
       `<div class="wide"><i>Rain</i>${rainSummary(sr, utc)}</div>` +
       cell('Best paddle window', bestWindow(sr, sun)) +
       cell('Daylight', `${hm(sun[0])} – ${hm(sun[1])}`) +
@@ -3393,7 +3398,7 @@
   $('uiAddRoute').addEventListener('click', () => { pinAsTap(); const pt = tapPt; setTab('route'); routePoints.push({ lat: pt.lat, lon: pt.lon, name: pt.poi ? pt.poi.name : '' }); recomputeRoute(false); });
 
   // --- Move existing controls into the new layout ---
-  $('pane-route').append($('routePanel'), $('driftCard'));
+  $('pane-route').append($('routePanel'), $('bestBox'), $('driftCard'));
   $('layerPanel').append($('modeBar'), $('btnSquall'), $('layerSelect'), $('presetSelect'), $('btnFlow'), $('btnHeat'));
   $('fabLayers').addEventListener('click', () => $('layerPanel').classList.toggle('show'));
   $('mapWrap').addEventListener('pointerdown', () => $('layerPanel').classList.remove('show'));
@@ -3458,6 +3463,7 @@
     uiRefresh();
   }
   function renderPaddle() {
+    renderBack();
     const E = window.PalauRouteEngine, now = Date.now();
     const sogMs = gpsPt ? gpsPt.sogKt / KT_PER_MS : 0;
     $('pSogL').textContent = `Speed ${U.lab('boat')}`; $('pDistL').textContent = `Distance ${U.lab('dist')}`;
@@ -3563,9 +3569,216 @@
     if (routePoints.length >= 2) recomputeRoute(false);
     uiRefresh();
   });
-  $('ratingHelp').textContent = `Good, Caution or Poor. Caution from: wind ${LIMITS.wind[0]} kt, gusts ${LIMITS.gust[0]} kt, waves ${LIMITS.wave[0]} m, current ${LIMITS.cur[0]} kt, or wind against tide. Poor from: wind ${LIMITS.wind[1]} kt, gusts ${LIMITS.gust[1]} kt, waves ${LIMITS.wave[1]} m, current ${LIMITS.cur[1]} kt, or thunderstorms. It does not consider wind direction (offshore wind) or swell period.`;
+  $('ratingHelp').textContent = `Good, Caution or Poor. Caution from: wind ${LIMITS.wind[0]} kt, gusts ${LIMITS.gust[0]} kt, waves ${LIMITS.wave[0]} m, current ${LIMITS.cur[0]} kt, or wind against tide. Poor from: wind ${LIMITS.wind[1]} kt, gusts ${LIMITS.gust[1]} kt, waves ${LIMITS.wave[1]} m, current ${LIMITS.cur[1]} kt, or thunderstorms. Within 3 km of your launch point, offshore wind is Caution from 8 kt and Poor from 14 kt; elsewhere wind direction is not considered. Swell period is not considered.`;
   syncSpeedInput(); updateLegend();
   if (track.on) setTimeout(startGps, 500);
+
+  // ===== Launch points and offshore wind =====
+  uiLaunches = readJson('paddle_launch_v1', {});
+  const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  let launchDraft = null;
+
+  function isLand(mx, my) {
+    if (!H) return null;
+    const [x0, y0, x1, y1] = H.mercBounds;
+    const col = ((mx - x0) / (x1 - x0) * H.nx) | 0, row = ((y1 - my) / (y1 - y0) * H.ny) | 0;
+    if (col < 0 || col >= H.nx || row < 0 || row >= H.ny) return null;
+    return pagedCore ? !samplePagedCell(col, row) : depthU8[row * H.nx + col] === 0;
+  }
+  // Guess which way open water lies by looking at land and water within 800 m
+  function guessSeaDeg(lat, lon) {
+    const [mx, my] = lonLatToMerc(lon, lat), k = 1 / Math.cos(lat * Math.PI / 180);
+    let x = 0, y = 0, land = 0, water = 0;
+    for (let deg = 0; deg < 360; deg += 10) {
+      const s = Math.sin(deg * Math.PI / 180), c = Math.cos(deg * Math.PI / 180);
+      for (let r = 100; r <= 800; r += 100) {
+        const l = isLand(mx + s * r * k, my + c * r * k);
+        if (l === null) continue;
+        if (l) land++; else water++;
+        x += (l ? -s : s); y += (l ? -c : c);
+      }
+    }
+    if (!land || !water || Math.hypot(x, y) < 0.1 * (land + water)) return null;
+    return (Math.atan2(x, y) * 180 / Math.PI + 360) % 360;
+  }
+  const launchNear = (lat, lon) => {
+    const L = uiLaunches[RG.cur().id];
+    return L && window.PalauRouteEngine.haversineM(lat, lon, L.lat, L.lon) <= 3000 ? L : null;
+  };
+  const isOffshore = (p) => {
+    const L = p.wx && launchNear(p.lat, p.lon);
+    return !!L && Math.cos((p.wx.windToDeg - L.seaDeg) * Math.PI / 180) >= 0.5;
+  };
+  function openLaunch(at) {
+    const guess = guessSeaDeg(at.lat, at.lon);
+    const sug = guess === null ? -1 : Math.round(guess / 45) % 8;
+    launchDraft = { lat: at.lat, lon: at.lon };
+    const cells = [7, 0, 1, 6, null, 2, 5, 4, 3];
+    $('compass').innerHTML = cells.map((i) => (i === null ? '<span>⛵</span>' : `<button class="btn${i === sug ? ' active' : ''}" data-deg="${i * 45}">${COMPASS[i]}</button>`)).join('');
+    $('launchHint').textContent = sug < 0 ? 'Choose the direction that leads out to open water.' : `The map suggests ${COMPASS[sug]} (highlighted). Check it, then tap a direction.`;
+    $('launchRemove').style.display = uiLaunches[RG.cur().id] ? '' : 'none';
+    $('launchDlg').classList.add('show');
+  }
+  function saveLaunches() {
+    try { localStorage.setItem('paddle_launch_v1', JSON.stringify(uiLaunches)); } catch (_) {}
+    $('launchDlg').classList.remove('show');
+    drawUIOverlay(); uiRefresh();
+  }
+  $('compass').addEventListener('click', (e) => {
+    if (e.target.dataset.deg === undefined) return;
+    uiLaunches[RG.cur().id] = { ...launchDraft, seaDeg: Number(e.target.dataset.deg) };
+    saveLaunches();
+  });
+  $('launchRemove').addEventListener('click', () => { delete uiLaunches[RG.cur().id]; saveLaunches(); });
+  $('launchCancel').addEventListener('click', () => $('launchDlg').classList.remove('show'));
+  $('uiLaunch').addEventListener('click', () => openLaunch(anchor()));
+  $('pLaunch').addEventListener('click', () => {
+    if (!gpsPt && !tapPt) { startGps(); alert('Waiting for GPS. You can also tap your launch on the map first.'); return; }
+    openLaunch(gpsPt || tapPt);
+  });
+
+  // ===== Take me back =====
+  var backOn = false;
+  function backTarget() {
+    if (track.on && track.pts.length) return { lat: track.pts[0][0], lon: track.pts[0][1], label: 'start of this paddle' };
+    const L = uiLaunches[RG.cur().id];
+    return L ? { lat: L.lat, lon: L.lon, label: 'launch point' } : null;
+  }
+  function renderBack() {
+    const box = $('backBox'), t = backOn && backTarget();
+    $('pBack').classList.toggle('active', !!t);
+    $('pBack').textContent = t ? 'Stop guiding back' : '⌂ Take me back';
+    box.style.display = t ? 'flex' : 'none';
+    uiHome = t || null;
+    if (!t) return;
+    if (!gpsPt) { box.innerHTML = '<div>Waiting for GPS…</div>'; return; }
+    const E = window.PalauRouteEngine, m = E.haversineM(gpsPt.lat, gpsPt.lon, t.lat, t.lon);
+    const brg = E.bearingDeg(gpsPt.lat, gpsPt.lon, t.lat, t.lon);
+    const moving = gpsPt.sogKt > 1 && Number.isFinite(gpsPt.cogDeg);
+    const closing = moving ? gpsPt.sogKt / KT_PER_MS * Math.cos((brg - gpsPt.cogDeg) * Math.PI / 180) : 0;
+    const speed = closing > 0.5 ? closing : routeSpeedKmh / 3.6;
+    const eta = Date.now() + m / speed * 1000;
+    const late = eta > sunTimes(dayStart(Date.now()), t.lat, t.lon)[1];
+    box.innerHTML = `<span class="backArrow" style="transform:rotate(${Math.round(brg - (moving ? gpsPt.cogDeg : 0))}deg)">⬆</span>
+      <div><b>${Math.round(brg)}° · ${U.dist(m)}</b>ETA ${hm(eta)} at ${closing > 0.5 ? 'current' : 'planned'} speed
+      ${late ? '<em>Arrives after sunset</em>' : ''}<small>Straight line to ${t.label}, may cross land. Arrow is ${moving ? 'relative to your heading' : 'north up'}.</small></div>`;
+  }
+  $('pBack').addEventListener('click', () => {
+    if (!backOn && !backTarget()) { alert('No return point yet. Set a launch point, or start a paddle.'); return; }
+    backOn = !backOn;
+    if (backOn) startGps();
+    uiRefresh(); drawUIOverlay();
+  });
+  function uiDrawExtras() {
+    if (!uiLaunches) return;
+    const L = uiLaunches[RG.cur().id];
+    if (L) {
+      const [sx, sy] = mercToScreen(...lonLatToMerc(L.lon, L.lat));
+      const r = L.seaDeg * Math.PI / 180;
+      drawArrow(uiCtx, sx, sy, sx + Math.sin(r) * 26, sy - Math.cos(r) * 26, '#22d3ee', 3, false);
+      uiCtx.font = '18px sans-serif'; uiCtx.textAlign = 'center'; uiCtx.fillText('🚩', sx + 4, sy - 2);
+    }
+    if (uiHome && gpsPt) {
+      const [ax, ay] = mercToScreen(gpsPt.mx, gpsPt.my), [bx, by] = mercToScreen(...lonLatToMerc(uiHome.lon, uiHome.lat));
+      uiCtx.save(); uiCtx.setLineDash([8, 6]); uiCtx.strokeStyle = '#f472b6'; uiCtx.lineWidth = 3;
+      uiCtx.beginPath(); uiCtx.moveTo(ax, ay); uiCtx.lineTo(bx, by); uiCtx.stroke(); uiCtx.restore();
+    }
+  }
+
+  // ===== Automatic forecast download for both regions =====
+  let autoBusy = false, autoTried = 0;
+  const autoOn = () => localStorage.getItem('paddle_autowx') !== '0';
+  function renderWxAges() {
+    $('wxAges').textContent = Object.values(RG.LIST).map((r) => {
+      const at = WX.fetchedAt(r.id), h = at ? (Date.now() - at) / 3600000 : 0;
+      return `${r.name}: ${!at ? 'no forecast' : h < 1 ? 'under 1 h old' : Math.round(h) + ' h old'}`;
+    }).join(' · ') + (autoBusy ? ' · updating…' : '');
+  }
+  async function autoWeather() {
+    if (!autoOn() || autoBusy || document.hidden || !navigator.onLine || Date.now() - autoTried < 600000) return;
+    const stale = Object.keys(RG.LIST).filter((id) => Date.now() - (WX.fetchedAt(id) || 0) > 3 * 3600000);
+    if (!stale.length) return;
+    autoBusy = true; autoTried = Date.now(); renderWxAges();
+    let changed = false;
+    for (const id of stale) {
+      try { await WX.fetchOpenMeteo(7, () => {}, id); changed = true; } catch (err) { console.warn('Auto forecast failed', id, err); }
+    }
+    autoBusy = false; renderWxAges();
+    if (changed) {
+      series = null; updateWxBadges(); drawHeatmap(); drawUIOverlay();
+      if (routePoints.length >= 2) recomputeRoute(false);
+      uiRefresh();
+    }
+  }
+  $('chkAutoWx').checked = autoOn();
+  $('chkAutoWx').addEventListener('change', (e) => { localStorage.setItem('paddle_autowx', e.target.checked ? '1' : '0'); autoTried = 0; autoWeather(); });
+  window.addEventListener('online', () => { autoTried = 0; autoWeather(); });
+  document.addEventListener('visibilitychange', () => autoWeather());
+  setInterval(autoWeather, 900000);
+  setTimeout(autoWeather, 2500);
+  renderWxAges();
+
+  // ===== Best time to leave =====
+  let scanId = 0, scanSig = '';
+  const routeSig = () => `${RG.cur().id}|${routeSpeedKmh}|${routePoints.map((p) => `${p.lat.toFixed(4)},${p.lon.toFixed(4)}`).join(';')}`;
+  function checkScan() {
+    if (scanSig && routeSig() !== scanSig) { scanId++; scanSig = ''; $('bestList').innerHTML = ''; }
+  }
+  function rateTrip(sim, wc, ws) {
+    const n = sim.samples.length, step = Math.max(1, Math.floor(n / 14));
+    let worst = 0, flagged = 0, total = 0, why = [], offshore = false;
+    for (let i = 0; i < n; i += step) {
+      const s = sim.samples[Math.min(n - 1, i + step >= n ? n - 1 : i)];
+      computeWeightsAtUtcMs(s.arrivalUtcMs, wc, ws);
+      const p = wxAt(s, { utc: s.arrivalUtcMs, u: s.u, v: s.v, kt: s.curKt, eta: sampleEtaMsl(s.mx, s.my, wc, ws) });
+      const a = assess(p);
+      if (!a) return null;
+      total++; if (a.level) flagged++;
+      offshore = offshore || isOffshore(p);
+      if (a.level > worst) { worst = a.level; why = a.why; }
+    }
+    if (sim.unholdableCount) { worst = 2; why = ['too strong to hold your course']; }
+    return { worst, share: flagged / total, why, offshore };
+  }
+  async function findBestTimes() {
+    const list = $('bestList'), id = ++scanId;
+    scanSig = routeSig();
+    if (!H || routePoints.length < 2) { list.innerHTML = `<p>${!H ? 'Load the offline pack for this region first.' : 'Add at least two points to your route.'}</p>`; return; }
+    const api = { lonLatToMerc, hasModel: () => !!H, computeWeightsAtUtcMs, sampleFlowMercAtWeights, sampleEtaMsl, sampleWeather: (mx, my, t, eta, u, v) => WX.sampleAtMerc(mx, my, t, eta, u, v) };
+    const start = routePoints[0], first = Math.ceil(Date.now() / 3600000) * 3600000;
+    const wc = new Float64Array(6), ws = new Float64Array(6), found = [];
+    for (let h = 0; h < 72; h++) {
+      const t = first + h * 3600000, sun = sunTimes(dayStart(t), start.lat, start.lon);
+      if (t < sun[0] || t > sun[1] || !WX.isUtcCovered(t)) continue;
+      list.innerHTML = `<p>Checking departures… ${Math.round(h / 72 * 100)}%</p>`;
+      await new Promise((r) => setTimeout(r, 0));
+      if (id !== scanId) return;
+      const sim = window.PalauRouteEngine.simulate(routePoints, routeSpeedKmh, t, api);
+      if (!sim.samples.length || sim.endUtcMs > sun[1] || !WX.isUtcCovered(sim.endUtcMs)) continue;
+      const r = rateTrip(sim, wc, ws);
+      if (!r) continue;
+      let mm = 0;
+      for (let x = t + 3600000; x < sim.endUtcMs + 3600000; x += 3600000) { const q = WX.rainAt(...lonLatToMerc(start.lon, start.lat), x); if (q) mm += q.mm; }
+      found.push({ t, end: sim.endUtcMs, mm, ...r });
+    }
+    if (!found.length) { list.innerHTML = '<p>No departure fits: the trip must start and finish in daylight with a forecast. Shorten the route or update the weather.</p>'; return; }
+    found.sort((a, b) => a.worst - b.worst || a.share - b.share || a.mm - b.mm || (a.end - a.t) - (b.end - b.t));
+    const head = found[0].worst === 2 ? '<p class="bad">No good time in the next 3 days. These are the least bad, and all are rated Poor.</p>' : '<p>Best departures in the next 3 days. Tap one to use it.</p>';
+    const note = launchNear(start.lat, start.lon) ? 'Offshore wind is checked within 3 km of your launch point.' : 'Offshore wind is NOT checked: set a launch point at the start of this route.';
+    list.innerHTML = head + found.slice(0, 5).map((f) => {
+      const d = new Date(f.t + RG.off(f.t));
+      return `<button data-t="${f.t}"><b style="color:${RATING_COL[f.worst]}">● ${RATING[f.worst]}</b> <b>${WK_DAYS[d.getUTCDay()]} ${hm(f.t)} → ${hm(f.end)}</b><small>${fmtDur((f.end - f.t) / 1000)} · ${f.mm < 0.2 ? 'dry' : U.s('rain', f.mm)}${f.why.length ? ' · ' + f.why.slice(0, 2).join(', ') : ''}</small></button>`;
+    }).join('') + `<p>${note}</p>`;
+  }
+  $('btnBest').addEventListener('click', findBestTimes);
+  $('bestList').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-t]');
+    if (!b) return;
+    routeStartUtcMs = Number(b.dataset.t);
+    setMapClockFromUtcMs(routeStartUtcMs);
+    onTimeChanged(true);
+    $('sheetBody').scrollTop = 0;
+  });
 
   // --- Boot Sequence ---
   async function boot() {
