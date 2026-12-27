@@ -2858,9 +2858,11 @@
     e.target.value = '';
   });
 
-  // ===== v15 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
+  // ===== v16 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
   const $ = (id) => document.getElementById(id);
   const sheet = $('hudBottom');
+  let nDays = [1, 3, 5].includes(Number(localStorage.getItem('paddle_days'))) ? Number(localStorage.getItem('paddle_days')) : 3;
+  let winStart = null, lastTap = null;
   let uiRaf = 0, uiTab = 'now', series = null, chartCssW = 0, chartCssH = 0;
   const stash = {};
 
@@ -2904,9 +2906,30 @@
     return 0;
   }
 
-  // One day of conditions at the chosen point, cached so scrubbing stays smooth
+  // One window (1, 3 or 5 days) at the chosen point: tide every 30 min, weather less often
+  function sampleAt(a, utc, wc, ws) {
+    const o = { utc, tide: null, u: 0, v: 0, kt: null, depth: null, eta: 0 };
+    if (H && a.mx >= H.mercBounds[0] && a.mx <= H.mercBounds[2] && a.my >= H.mercBounds[1] && a.my <= H.mercBounds[3]) {
+      computeWeightsAtUtcMs(utc, wc, ws);
+      o.eta = sampleEtaMsl(a.mx, a.my, wc, ws);
+      o.tide = o.eta + (H.mllwOffset || 0);
+      const fl = sampleFlowMercAtWeights(a.mx, a.my, wc, ws);
+      if (fl) { o.u = fl[0]; o.v = fl[1]; o.kt = Math.hypot(o.u, o.v) * KT_PER_MS; o.depth = Math.max(0, fl[2] + o.eta); }
+    }
+    return o;
+  }
+  function wxAt(a, p) {
+    const s = WX.isUtcCovered(p.utc) ? WX.sampleAtMerc(a.mx, a.my, p.utc, p.eta, p.u, p.v) : null;
+    p.wx = s && s.valid ? s : null;
+    return p;
+  }
+  function windowStart() {
+    const day = dayStart(getSelectedUtcMs());
+    if (winStart === null || nDays === 1 || day < winStart || day >= winStart + nDays * 86400000 - 3600000) winStart = day;
+    return winStart;
+  }
   function buildSeries() {
-    const a = anchor(), day0 = dayStart(getSelectedUtcMs()), meta = WX.getPackMeta();
+    const a = anchor(), t0 = windowStart(), meta = WX.getPackMeta();
     if (H) prefetchTileAtMerc(a.mx, a.my);
     let tileReady = false;
     if (pagedCore) {
@@ -2914,108 +2937,149 @@
       const col = ((a.mx - x0) / (x1 - x0) * H.nx) | 0, row = ((y1 - a.my) / (y1 - y0) * H.ny) | 0;
       tileReady = pagedCore.cache.has(((row / ts) | 0) * pagedCore.tilesX + ((col / ts) | 0));
     }
-    const key = [RG.cur().id, Math.round(a.mx / 50), Math.round(a.my / 50), day0, meta ? meta.fetchedAtUtcMs : 0, coreLoadGen, tileReady, WX.isMicroEnabled()].join('|');
+    const key = [RG.cur().id, Math.round(a.mx / 50), Math.round(a.my / 50), t0, nDays, meta ? meta.fetchedAtUtcMs : 0, coreLoadGen, tileReady, WX.isMicroEnabled()].join('|');
     if (series && series.key === key) return series;
-    const pts = [], wc = new Float64Array(6), ws = new Float64Array(6);
-    const inModel = !!H && a.mx >= H.mercBounds[0] && a.mx <= H.mercBounds[2] && a.my >= H.mercBounds[1] && a.my <= H.mercBounds[3];
-    for (let i = 0; i <= 48; i++) {
-      const utc = day0 + i * 1800000;
-      let eta = 0, tide = null, u = 0, v = 0, kt = null, depth = null;
-      if (inModel) {
-        computeWeightsAtUtcMs(utc, wc, ws);
-        eta = sampleEtaMsl(a.mx, a.my, wc, ws);
-        tide = eta + (H.mllwOffset || 0);
-        const fl = sampleFlowMercAtWeights(a.mx, a.my, wc, ws);
-        if (fl) { u = fl[0]; v = fl[1]; kt = Math.hypot(u, v) * KT_PER_MS; depth = Math.max(0, fl[2] + eta); }
-      }
-      const s = WX.isUtcCovered(utc) ? WX.sampleAtMerc(a.mx, a.my, utc, eta, u, v) : null;
-      pts.push({ utc, tide, u, v, kt: kt === null ? null : kt, depth, wx: s && s.valid ? s : null });
+    const wc = new Float64Array(6), ws = new Float64Array(6), pts = [], wxs = [], suns = [];
+    const every = nDays === 1 ? 2 : 6; // weather each 1 h or 3 h
+    for (let i = 0; i <= nDays * 48; i++) {
+      const p = sampleAt(a, t0 + i * 1800000, wc, ws);
+      pts.push(p);
+      if (i % every === 0) wxs.push(wxAt(a, p));
     }
-    series = { key, a, day0, pts, sun: sunTimes(day0, a.lat, a.lon) };
+    for (let d = 0; d < nDays; d++) suns.push(sunTimes(dayStart(t0 + d * 86400000 + 43200000), a.lat, a.lon));
+    series = { key, a, t0, span: nDays * 86400000, pts, wxs, suns };
     return series;
   }
 
-  function arrow(ctx, x, y, toDeg, len) {
-    const r = (toDeg - 90) * Math.PI / 180, dx = Math.cos(r), dy = Math.sin(r);
-    ctx.beginPath();
-    ctx.moveTo(x + dx * len, y + dy * len);
-    ctx.lineTo(x - dx * len + dy * len * 0.7, y - dy * len - dx * len * 0.7);
-    ctx.lineTo(x - dx * len - dy * len * 0.7, y - dy * len + dx * len * 0.7);
-    ctx.closePath(); ctx.fill();
+  const kmh = (kt) => kt * 1.852;
+  const windColor = (k) => k < 12 ? '#dcee68' : k < 20 ? '#aede52' : k < 29 ? '#62ad2e' : k < 39 ? '#55bdee' : k < 50 ? '#3f8fe0' : k < 62 ? '#f2a03d' : '#e0524a';
+  function arrow(c, x, y, toDeg, s, fill) {
+    c.save(); c.translate(x, y); c.rotate(toDeg * Math.PI / 180);
+    c.beginPath();
+    for (const [px, py] of [[0, -8], [7, 0], [3, 0], [3, 7], [-3, 7], [-3, 0], [-7, 0]]) c.lineTo(px * s, py * s);
+    c.closePath(); c.fillStyle = fill; c.fill(); c.lineWidth = 1; c.strokeStyle = 'rgba(0,0,0,.45)'; c.stroke();
+    c.restore();
+  }
+  function pill(c, text, x, y, right) {
+    c.font = '600 9px -apple-system, sans-serif';
+    const w = c.measureText(text).width + 8, l = right ? x - w : x;
+    c.fillStyle = 'rgba(255,255,255,.85)'; c.fillRect(l, y - 6, w, 12);
+    c.fillStyle = '#6b7280'; c.textAlign = 'left'; c.fillText(text, l + 4, y + 3);
   }
 
   function drawChart(sr) {
     const cv = $('chart'), full = sheet.dataset.snap === 'full';
-    const tracks = full
-      ? [['tide', 74], ['cur', 62], ['wind', 70], ['wave', 56], ['rain', 40]]
-      : [['tide', 70]];
-    const h = 8 + tracks.reduce((s, t) => s + t[1], 0) + 14;
+    const HEAD = 12, windH = full ? 170 : 60, tideH = full ? 90 : 34, curH = full ? 52 : 0, rainH = full ? 40 : 0;
+    const h = HEAD + windH + tideH + curH + rainH;
     const w = Math.max(240, Math.round(cv.parentNode.clientWidth));
     if (w !== chartCssW || h !== chartCssH) { cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + 'px'; chartCssW = w; chartCssH = h; }
     const c = cv.getContext('2d');
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c.clearRect(0, 0, w, h);
-    const span = 86400000, X = (utc) => (utc - sr.day0) / span * w;
-    c.fillStyle = 'rgba(0,0,0,.35)';
-    c.fillRect(0, 0, Math.max(0, X(sr.sun[0])), h - 14);
-    c.fillRect(X(sr.sun[1]), 0, w - X(sr.sun[1]), h - 14);
-    // Paddle rating strip
-    const cols = ['#34d399', '#fbbf24', '#f87171'];
-    sr.pts.forEach((p) => { const r = rate(p); c.fillStyle = r === null ? 'rgba(148,163,184,.25)' : cols[r]; c.fillRect(X(p.utc), 0, w / 48 + 0.5, 5); });
-    let y = 8;
-    for (const [name, th] of tracks) {
-      const val = (p) => name === 'tide' ? p.tide : name === 'cur' ? p.kt : !p.wx ? null : name === 'wind' ? p.wx.windKt : name === 'wave' ? p.wx.waveH : p.wx.precipMm;
-      const vals = sr.pts.map(val), have = vals.filter((v) => v !== null);
-      const base = y + th - 4, top = y + 14;
-      let lo = 0, hi = name === 'cur' ? 1 : name === 'wind' ? 20 : name === 'wave' ? 1 : name === 'rain' ? 4 : 1;
-      if (name === 'tide' && have.length) { lo = Math.min(...have); hi = Math.max(...have); if (hi - lo < 0.4) hi = lo + 0.4; }
-      else if (have.length) hi = Math.max(hi, ...have, ...(name === 'wind' ? sr.pts.map((p) => (p.wx ? p.wx.gustKt : 0)) : []));
-      const Y = (v) => base - (v - lo) / (hi - lo) * (base - top);
-      const color = { tide: '#38bdf8', cur: '#34d399', wind: '#facc15', wave: '#a78bfa', rain: '#60a5fa' }[name];
-      c.strokeStyle = 'rgba(148,200,230,.14)'; c.lineWidth = 1;
-      c.beginPath(); c.moveTo(0, y + 0.5); c.lineTo(w, y + 0.5); c.stroke();
-      const line = (get, dash) => {
-        c.beginPath(); let pen = false;
-        sr.pts.forEach((p) => { const v = get(p); if (v === null) { pen = false; return; } if (pen) c.lineTo(X(p.utc), Y(v)); else c.moveTo(X(p.utc), Y(v)); pen = true; });
-        c.setLineDash(dash || []); c.stroke(); c.setLineDash([]);
-      };
-      if (name === 'rain') {
-        c.fillStyle = color;
-        sr.pts.forEach((p) => { const v = val(p); if (v > 0.05) c.fillRect(X(p.utc), Y(v), w / 48 - 1, base - Y(v)); });
-      } else {
-        c.strokeStyle = color; c.lineWidth = 2; line(val);
-        if (name === 'wind') { c.lineWidth = 1; line((p) => (p.wx ? p.wx.gustKt : null), [3, 3]); }
-      }
-      if (name === 'cur' || name === 'wind') {
-        c.fillStyle = 'rgba(238,246,251,.85)';
-        for (let i = 3; i < 48; i += 6) {
-          const p = sr.pts[i];
-          if (name === 'cur' && p.kt !== null && p.kt > 0.05) arrow(c, X(p.utc), y + 20, Math.atan2(p.u, p.v) * 180 / Math.PI, 4);
-          if (name === 'wind' && p.wx) arrow(c, X(p.utc), y + 20, p.wx.windToDeg, 4);
-        }
-      }
-      // High / low water labels
-      if (name === 'tide') {
-        c.font = '700 10px sans-serif'; c.textAlign = 'center';
-        for (let i = 1; i < 48; i++) {
-          const a = vals[i - 1], v = vals[i], b = vals[i + 1];
-          if (v === null || a === null || b === null) continue;
-          const isHi = v > a && v >= b, isLo = v < a && v <= b;
-          if (!isHi && !isLo) continue;
-          c.fillStyle = isHi ? '#fde047' : '#67e8f9';
-          c.fillText(`${v.toFixed(1)} ${hm(sr.pts[i].utc)}`, Math.max(28, Math.min(w - 28, X(sr.pts[i].utc))), isHi ? Math.max(y + 12, Y(v) - 4) : Math.min(base + 2, Y(v) + 11));
-        }
-      }
-      c.font = '700 9px sans-serif'; c.textAlign = 'left'; c.fillStyle = 'rgba(147,180,200,.95)';
-      const unit = { tide: `TIDE m`, cur: 'CURRENT kt', wind: 'WIND / GUST kt', wave: 'WAVES m', rain: 'RAIN mm/h' }[name];
-      const none = !have.length ? (name === 'tide' || name === 'cur' ? ' · no model here' : ' · no forecast') : (name === 'tide' ? '' : ` · max ${Math.max(...have).toFixed(name === 'wind' ? 0 : 1)}`);
-      c.fillText(unit + none, 4, y + 10);
-      y += th;
+    const X = (utc) => (utc - sr.t0) / sr.span * w;
+
+    // Night / day / twilight bands
+    c.fillStyle = '#d8ddfa'; c.fillRect(0, 0, w, h);
+    for (const [rise, set] of sr.suns) {
+      c.fillStyle = '#fff'; c.fillRect(X(rise), 0, X(set) - X(rise), h);
+      c.fillStyle = '#fbeeb4'; c.fillRect(X(rise) - 1, 0, 3, h); c.fillRect(X(set) - 1, 0, 3, h);
     }
-    c.fillStyle = '#93b4c8'; c.font = '9.5px sans-serif'; c.textAlign = 'center';
-    for (const hr of [3, 6, 9, 12, 15, 18, 21]) c.fillText(String(hr).padStart(2, '0'), w * hr / 24, h - 3);
-    const x = Math.max(1, Math.min(w - 1, X(getSelectedUtcMs())));
-    c.strokeStyle = '#fff'; c.lineWidth = 2; c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h - 12); c.stroke();
+    for (let d = 0; d < nDays; d++) {
+      const t = sr.t0 + d * 86400000 + 43200000, dt = new Date(t + RG.off(t));
+      c.fillStyle = '#c3c8de'; if (d) c.fillRect(d * w / nDays, 0, 1, h);
+      c.textAlign = 'left'; c.fillStyle = '#4b5563'; c.font = '700 10px -apple-system, sans-serif';
+      const wd = WK_DAYS[dt.getUTCDay()], x = d * w / nDays + 5;
+      c.fillText(wd, x, 10);
+      const adv = c.measureText(wd).width;
+      c.font = '400 10px -apple-system, sans-serif'; c.fillText(` ${dt.getUTCDate()}${nDays < 5 ? ' ' + WK_MONTHS[dt.getUTCMonth()] : ''}`, x + adv, 10);
+    }
+
+    // Wind arrows over a wave-height area
+    const wx = sr.wxs.filter((p) => p.wx);
+    let top = HEAD;
+    const base = top + windH, inner = windH - (full ? 16 : 4);
+    const topWind = Math.max(0, ...wx.map((p) => kmh(p.wx.windKt))), topWave = Math.max(0, ...wx.map((p) => p.wx.waveH));
+    const wMax = [30, 60, 90, 150].find((m) => topWind <= m * 0.92) || 150;
+    const hMax = [1.5, 3, 6, 12].find((m) => topWave <= m * 0.92) || 12;
+    const Yw = (v) => base - v / wMax * inner, Yh = (v) => base - v / hMax * inner;
+    if (wx.length) {
+      c.beginPath(); c.moveTo(X(wx[0].utc), base);
+      wx.forEach((p) => c.lineTo(X(p.utc), Yh(p.wx.waveH)));
+      c.lineTo(X(wx[wx.length - 1].utc), base); c.fillStyle = 'rgba(82,101,132,.34)'; c.fill();
+      c.beginPath(); wx.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(p.utc), Yh(p.wx.waveH)));
+      c.strokeStyle = '#16324f'; c.lineWidth = 2; c.stroke();
+    }
+    for (const f of full ? [1 / 3, 2 / 3, 1] : [2 / 3]) {
+      const y = base - f * inner;
+      c.fillStyle = 'rgba(90,100,130,.18)'; c.fillRect(0, y, w, 1);
+      pill(c, `${Math.round(wMax * f)}km/h`, 2, y, false);
+      pill(c, `${+(hMax * f).toFixed(1)}m`, w - 2, y, true);
+    }
+    if (wx.length) {
+      c.beginPath(); wx.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(p.utc), Yw(kmh(p.wx.windKt))));
+      c.strokeStyle = '#5aa0e6'; c.lineWidth = 1.5; c.stroke();
+      const gap = (full ? 17 : 13), size = full ? (nDays === 5 ? 0.85 : 1) : (nDays === 5 ? 0.62 : 0.72);
+      let last = -99;
+      for (const p of wx) {
+        const x = X(p.utc);
+        if (x - last < gap || x < 5 || x > w - 5) continue;
+        last = x;
+        arrow(c, x, Math.max(top + 7, Math.min(base - 6, Yw(kmh(p.wx.windKt)))), p.wx.windToDeg, size, windColor(kmh(p.wx.windKt)));
+      }
+    } else {
+      c.fillStyle = '#6b7280'; c.font = '600 11px -apple-system, sans-serif'; c.textAlign = 'center';
+      c.fillText('No forecast for these days · tap Weather', w / 2, top + windH / 2);
+    }
+    const cols = ['#34d399', '#fbbf24', '#f87171'];
+    const step = sr.wxs.length > 1 ? w / (sr.wxs.length - 1) : w;
+    sr.wxs.forEach((p) => { const r = rate(p); if (r !== null) { c.fillStyle = cols[r]; c.fillRect(X(p.utc) - step / 2, base - 3, step + 0.5, 3); } });
+
+    // Tide curve
+    top = base;
+    c.fillStyle = 'rgba(90,100,130,.3)'; c.fillRect(0, top, w, 1);
+    const have = sr.pts.filter((p) => p.tide !== null);
+    if (have.length) {
+      let lo = Math.min(...have.map((p) => p.tide)), hi = Math.max(...have.map((p) => p.tide));
+      if (hi - lo < 0.4) hi = lo + 0.4;
+      const pad = full ? 14 : 10, floor = top + tideH;
+      const Y = (v) => floor - pad - (v - lo) / (hi - lo) * (tideH - 2 * pad);
+      c.beginPath(); c.moveTo(X(have[0].utc), floor);
+      have.forEach((p) => c.lineTo(X(p.utc), Y(p.tide)));
+      c.lineTo(X(have[have.length - 1].utc), floor); c.fillStyle = 'rgba(70,150,225,.28)'; c.fill();
+      c.beginPath(); have.forEach((p, i) => c[i ? 'lineTo' : 'moveTo'](X(p.utc), Y(p.tide)));
+      c.strokeStyle = '#2f7fd0'; c.lineWidth = 2; c.stroke();
+      c.font = '700 9px -apple-system, sans-serif'; c.textAlign = 'center'; c.fillStyle = '#1e3a5f';
+      for (let i = 1; i < have.length - 1; i++) {
+        const a = have[i - 1].tide, v = have[i].tide, b = have[i + 1].tide;
+        const isHi = v > a && v >= b, isLo = v < a && v <= b;
+        if (!isHi && !isLo) continue;
+        const label = nDays === 1 ? `${v.toFixed(1)}m ${hm(have[i].utc)}` : nDays === 3 && full ? `${v.toFixed(1)} ${hm(have[i].utc)}` : nDays === 3 ? hm(have[i].utc) : full ? v.toFixed(1) : '';
+        if (label) c.fillText(label, Math.max(18, Math.min(w - 18, X(have[i].utc))), isHi ? Y(v) - 3 : Y(v) + 9);
+      }
+    } else {
+      c.fillStyle = '#6b7280'; c.font = '600 10px -apple-system, sans-serif'; c.textAlign = 'center';
+      c.fillText('No tide model here', w / 2, top + tideH / 2 + 3);
+    }
+    top += tideH;
+
+    if (full) {
+      const strip = (title, th, get, color, min, bars) => {
+        c.fillStyle = 'rgba(90,100,130,.3)'; c.fillRect(0, top, w, 1);
+        const src = bars ? sr.wxs : sr.pts, max = Math.max(min, ...src.map((p) => get(p) || 0)), floor = top + th - 3;
+        const Y = (v) => floor - v / max * (th - 18);
+        c.strokeStyle = color; c.fillStyle = color; c.lineWidth = 2;
+        if (bars) src.forEach((p) => { const v = get(p); if (v > 0.05) c.fillRect(X(p.utc) - 2, Y(v), 4, floor - Y(v)); });
+        else { c.beginPath(); let pen = false; src.forEach((p) => { const v = get(p); if (v === null) { pen = false; return; } c[pen ? 'lineTo' : 'moveTo'](X(p.utc), Y(v)); pen = true; }); c.stroke(); }
+        pill(c, `${title} · max ${max === min && !src.some((p) => get(p) > 0) ? '0' : Math.max(0, ...src.map((p) => get(p) || 0)).toFixed(1)}`, 2, top + 8, false);
+        top += th;
+      };
+      strip('Current kt', curH, (p) => p.kt, '#0f9d6c', 1, false);
+      strip('Rain mm/h', rainH, (p) => (p.wx ? p.wx.precipMm : 0), '#3b82f6', 4, true);
+    }
+
+    // Selected time marker
+    const x = Math.max(4, Math.min(w - 4, X(getSelectedUtcMs())));
+    c.fillStyle = '#2f63d6'; c.fillRect(x - 1, HEAD + 2, 2, h - HEAD - 2);
+    c.beginPath(); c.arc(x, HEAD + 3, 3.5, 0, 7); c.fillStyle = '#fff'; c.fill(); c.strokeStyle = '#2f63d6'; c.lineWidth = 2; c.stroke();
   }
 
   function renderDays() {
@@ -3031,22 +3095,19 @@
     if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
   }
 
-  // Longest daylight stretch rated good or caution
-  function bestWindow(sr) {
+  // Longest daylight stretch rated good or caution on the selected day
+  function bestWindow(sr, sun) {
+    const day = sr.wxs.filter((p) => p.utc >= sun[0] && p.utc <= sun[1] && p.utc >= Date.now() - 1800000);
     for (const max of [0, 1]) {
-      let best = null, start = null;
-      sr.pts.forEach((p, i) => {
-        const r = rate(p), ok = r !== null && r <= max && p.utc >= sr.sun[0] && p.utc <= sr.sun[1] && p.utc >= Date.now() - 1800000;
-        if (ok && start === null) start = i;
-        if (start !== null && (!ok || i === sr.pts.length - 1)) {
-          const end = ok ? i : i - 1;
-          if (end - start >= 2 && (!best || end - start > best[1] - best[0])) best = [start, end];
-          start = null;
-        }
-      });
-      if (best) return `${max ? 'Caution' : 'Good'} ${hm(sr.pts[best[0]].utc)}–${hm(sr.pts[best[1]].utc)}`;
+      let best = null, run = [];
+      for (const p of [...day, null]) {
+        const r = p && rate(p);
+        if (p && r !== null && r <= max) run.push(p);
+        else { if (run.length > 1 && (!best || run.length > best.length)) best = run; run = []; }
+      }
+      if (best) return `${max ? 'Caution' : 'Good'} ${hm(best[0].utc)}–${hm(best[best.length - 1].utc)}`;
     }
-    return sr.pts.some((p) => p.wx) ? 'None left in daylight' : 'Needs weather';
+    return sr.wxs.some((p) => p.wx) ? 'None left in daylight' : 'Needs weather';
   }
 
   function uiRender() {
@@ -3059,28 +3120,25 @@
     pill.className = meta ? (fresh ? 'live' : 'stale') : '';
     pill.innerHTML = `Weather<br>${!meta ? 'tap to get' : !WX.isUtcCovered(utc) ? 'out of range' : ageH < 1 ? 'just now' : ageH + ' h old'}`;
     $('fabGps').classList.toggle('on', gpsWatchId != null);
+    if (tapPt !== lastTap) { lastTap = tapPt; if (tapPt && sheet.dataset.snap === 'mini') setSnap('half'); }
     if (uiTab === 'paddle') renderPaddle();
-    if (uiTab !== 'now') return;
+    if (uiTab !== 'now' || sheet.dataset.snap === 'mini') return;
 
-    const sr = buildSeries(), a = sr.a;
-    const i = Math.max(0, Math.min(48, Math.round((utc - sr.day0) / 1800000)));
-    const p = sr.pts[i], next = sr.pts[Math.min(48, i + 1)], prev = sr.pts[Math.max(0, i - 1)];
+    const sr = buildSeries(), a = sr.a, wc = new Float64Array(6), ws = new Float64Array(6);
+    const p = wxAt(a, sampleAt(a, utc, wc, ws)), later = sampleAt(a, utc + 900000, wc, ws);
     const d = new Date(utc + RG.off(utc));
     $('placeName').textContent = a.label;
-    $('placeSub').textContent = !H ? `No ${reg.name} pack loaded · More → Offline packs` : `${WK_DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${WK_MONTHS[d.getUTCMonth()]} ${hm(utc)} ${reg.abbr}${tapPt ? '' : ' · tap map to choose'}`;
+    $('placeSub').textContent = !H ? `No ${reg.name} pack · More → Offline packs` : `${WK_DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${WK_MONTHS[d.getUTCMonth()]} ${hm(utc)} ${reg.abbr}`;
     const set = (id, v) => { $(id).textContent = v; };
-    const rising = i < 48 ? next.tide > p.tide : p.tide > prev.tide;
-    set('tTide', p.tide === null ? '—' : `${p.tide.toFixed(1)}${rising ? '↑' : '↓'}`);
-    set('tTideSub', p.tide === null ? 'no model' : `m ${H.mllwOffset ? reg.datum : 'vs MSL'}`);
-    set('tCur', p.kt === null ? '—' : p.kt.toFixed(1));
-    set('tCurSub', p.kt === null ? (p.tide === null ? 'no model' : 'land/dry') : `kt to ${compassDir(Math.atan2(p.u, p.v) * 180 / Math.PI)}`);
-    set('tWind', p.wx ? String(Math.round(p.wx.windKt)) : '—');
-    set('tWindSub', p.wx ? `${compassDir(p.wx.windFromDeg)} · g${Math.round(p.wx.gustKt)}` : 'no forecast');
-    set('tWave', p.wx && !p.wx.land ? p.wx.waveH.toFixed(1) : '—');
-    set('tWaveSub', p.wx ? (p.wx.land ? 'on land' : `m · swell ${p.wx.swellT.toFixed(0)}s`) : 'no forecast');
+    set('tTide', p.tide === null ? '—' : `${p.tide.toFixed(1)}m${later.tide > p.tide ? '↑' : '↓'}`);
+    set('tWind', p.wx ? `${Math.round(kmh(p.wx.windKt))} ${compassDir(p.wx.windFromDeg)}` : '—');
+    set('tWave', p.wx && !p.wx.land ? `${p.wx.waveH.toFixed(1)}m` : '—');
+    set('tCur', p.kt === null ? '—' : `${p.kt.toFixed(1)}kt ${compassDir(Math.atan2(p.u, p.v) * 180 / Math.PI)}`);
+    document.querySelectorAll('#daySeg button').forEach((b) => b.classList.toggle('on', Number(b.dataset.n) === nDays));
     renderDays();
     drawChart(sr);
     if (sheet.dataset.snap !== 'full') return;
+    const sun = sunTimes(dayStart(utc), a.lat, a.lon);
     const cell = (k, v) => `<div><i>${k}</i>${v}</div>`;
     let nav = 'Turn on GPS';
     if (gpsPt) {
@@ -3088,38 +3146,98 @@
       nav = `${(m / 1000).toFixed(2)} km @ ${Math.round(window.PalauRouteEngine.bearingDeg(gpsPt.lat, gpsPt.lon, a.lat, a.lon))}°`;
     }
     $('infoList').innerHTML =
-      cell('Best paddle window', bestWindow(sr)) +
-      cell('Daylight', `${hm(sr.sun[0])} – ${hm(sr.sun[1])}`) +
+      cell('Best paddle window', bestWindow(sr, sun)) +
+      cell('Daylight', `${hm(sun[0])} – ${hm(sun[1])}`) +
+      cell('Gusts / swell', p.wx ? `${Math.round(kmh(p.wx.gustKt))} km/h · ${p.wx.swellH.toFixed(1)} m @ ${p.wx.swellT.toFixed(0)}s` : '—') +
       cell('Sky', p.wx ? `${p.wx.wxIcon} ${p.wx.wxDesc}, ${p.wx.tempC.toFixed(0)}°C` : '—') +
       cell('Rain / pressure', p.wx ? `${Math.round(p.wx.precipProb)}% · ${Math.round(p.wx.pressureHpa)} hPa` : '—') +
       cell('Depth now', p.depth === null ? '—' : `${p.depth.toFixed(1)} m`) +
       cell('From me', nav) +
-      cell('Position', `${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}`) +
-      cell('Rating strip', 'Green / amber / red guide only');
+      cell('Position', `${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}`);
   }
 
-  // --- Sheet, tabs and scrubbing ---
+  // --- Sheet: swipe up / down, scrub the chart sideways ---
   function setSnap(s) {
     sheet.dataset.snap = s;
+    sheet.style.height = '';
     document.body.classList.toggle('sheetFull', s === 'full');
     requestAnimationFrame(() => {
       // keep the selected pin visible above the sheet
       if (tapPt && s !== 'full') {
-        const sy = mercToScreen(tapPt.mx, tapPt.my)[1], lim = sheet.getBoundingClientRect().top - 40;
+        const sy = mercToScreen(tapPt.mx, tapPt.my)[1], lim = window.innerHeight - sheet.offsetHeight - 50;
         if (sy > lim) { view.cy -= (sy - lim) * view.mpp; clampView(); renderStaticLayers(); }
       }
       uiRefresh();
     });
   }
-  let grabY = null;
-  $('grab').addEventListener('pointerdown', (e) => { grabY = e.clientY; e.target.setPointerCapture(e.pointerId); });
-  $('grab').addEventListener('pointerup', (e) => {
-    if (grabY === null) return;
-    const dy = e.clientY - grabY, order = ['mini', 'half', 'full'];
-    let i = order.indexOf(sheet.dataset.snap);
-    if (Math.abs(dy) < 12) i = (i + 1) % 3; else i = Math.max(0, Math.min(2, i + (dy < 0 ? 1 : -1)));
-    grabY = null; setSnap(order[i]);
-  });
+  const snapHeights = () => {
+    const safe = parseFloat(getComputedStyle($('tabs')).paddingBottom) || 0;
+    return { mini: 54 + safe, half: 212 + safe, full: Math.round(window.innerHeight * 0.84) };
+  };
+  function scrubAt(clientX) {
+    if (!series) return;
+    const r = $('chart').getBoundingClientRect();
+    const f = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+    const utc = Math.min(series.t0 + series.span - 900000, series.t0 + Math.round(f * series.span / 900000) * 900000);
+    setMapClockFromUtcMs(utc);
+    onTimeChanged(true);
+  }
+  let g = null;
+  function gStart(x, y, target) {
+    g = { x, y, target, mode: null, h: sheet.offsetHeight, lastY: y, lastT: performance.now(), vel: 0 };
+  }
+  function gMove(x, y, e) {
+    if (!g) return;
+    const dx = x - g.x, dy = y - g.y;
+    if (!g.mode) {
+      if (Math.hypot(dx, dy) < 7) return;
+      const body = $('sheetBody'), inBody = body.contains(g.target);
+      if (Math.abs(dx) > Math.abs(dy)) g.mode = g.target.id === 'chart' ? 'scrub' : 'native';
+      else {
+        const canScroll = inBody && (sheet.dataset.snap === 'full' || uiTab !== 'now') && body.scrollHeight > body.clientHeight + 2 &&
+          (dy < 0 ? body.scrollTop + body.clientHeight < body.scrollHeight - 2 : body.scrollTop > 0);
+        g.mode = canScroll ? 'native' : 'drag';
+        if (g.mode === 'drag') sheet.classList.add('dragging');
+      }
+    }
+    if (g.mode === 'native') return;
+    if (e.cancelable) e.preventDefault();
+    if (g.mode === 'scrub') { scrubAt(x); return; }
+    const now = performance.now();
+    g.vel = (y - g.lastY) / Math.max(1, now - g.lastT); g.lastY = y; g.lastT = now;
+    const s = snapHeights();
+    sheet.style.height = Math.max(s.mini, Math.min(s.full, g.h - dy)) + 'px';
+  }
+  function gEnd(x, e) {
+    if (!g) return;
+    const { mode, target, h } = g, order = ['mini', 'half', 'full'], s = snapHeights();
+    if (mode === 'drag') {
+      sheet.classList.remove('dragging');
+      const now = sheet.offsetHeight, flick = Math.abs(g.vel) > 0.45 && performance.now() - g.lastT < 90;
+      let pick = order.reduce((a, b) => (Math.abs(s[b] - now) < Math.abs(s[a] - now) ? b : a));
+      if (flick) pick = g.vel < 0 ? (order.find((k) => s[k] > now + 4) || 'full') : ([...order].reverse().find((k) => s[k] < now - 4) || 'mini');
+      setSnap(pick);
+    } else if (!mode) {
+      if (target.id === 'grab') setSnap(order[(order.indexOf(sheet.dataset.snap) + 1) % 3]);
+      else if (target.id === 'chart') scrubAt(x);
+    }
+    // a swipe that began on a button must not also press it
+    if (mode === 'drag' && e.cancelable) e.preventDefault();
+    g = null;
+  }
+  sheet.addEventListener('touchstart', (e) => { if (e.touches.length === 1) gStart(e.touches[0].clientX, e.touches[0].clientY, e.target); }, { passive: true });
+  sheet.addEventListener('touchmove', (e) => gMove(e.touches[0].clientX, e.touches[0].clientY, e), { passive: false });
+  sheet.addEventListener('touchend', (e) => { const t = e.changedTouches[0]; gEnd(t.clientX, e); if (t.target.id === 'chart' || t.target.id === 'grab') e.preventDefault(); }, { passive: false });
+  sheet.addEventListener('touchcancel', () => { sheet.classList.remove('dragging'); sheet.style.height = ''; g = null; });
+  // mouse, for previewing on a computer
+  sheet.addEventListener('mousedown', (e) => gStart(e.clientX, e.clientY, e.target));
+  window.addEventListener('mousemove', (e) => { if (g) gMove(e.clientX, e.clientY, e); });
+  window.addEventListener('mouseup', (e) => gEnd(e.clientX, e));
+  document.querySelectorAll('#daySeg button').forEach((b) => b.addEventListener('click', () => {
+    nDays = Number(b.dataset.n); winStart = null;
+    try { localStorage.setItem('paddle_days', String(nDays)); } catch (_) {}
+    uiRefresh();
+  }));
 
   function setTab(t) {
     uiTab = t;
@@ -3130,15 +3248,11 @@
   }
   document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
 
-  attachCanvasScrub($('chart'), (f) => {
-    const day0 = dayStart(getSelectedUtcMs());
-    setMapClockFromUtcMs(Math.min(day0 + 85500000, day0 + Math.round(f * 96) * 900000));
-    onTimeChanged(true);
-  });
   $('dayChips').addEventListener('click', (e) => {
     const t = Number(e.target.dataset.day);
     if (!t) return;
     const u = getSelectedUtcMs();
+    winStart = t;
     setMapClockFromUtcMs(t + (u - dayStart(u)));
     onTimeChanged(true);
   });
@@ -3187,7 +3301,7 @@
     stash[old] = routePoints;
     RG.set(id); WX.setRegion();
     routePoints = stash[id] || []; routeAnalysis = null; selectedHazardIdx = -1; routeStartUtcMs = null;
-    tapPt = null; series = null; weekCache = null; weekStartUtcMs = null; gpsFollow = false;
+    tapPt = null; series = null; winStart = null; weekCache = null; weekStartUtcMs = null; gpsFollow = false;
     fillPresets();
     return true;
   }
@@ -3256,7 +3370,7 @@
       }
       const s = WX.isUtcCovered(now) ? WX.sampleAtMerc(gpsPt.mx, gpsPt.my, now, eta, u, v) : null;
       html += cell('Current here now', cur);
-      html += cell('Wind / waves now', s && s.valid ? `${Math.round(s.windKt)} kt ${compassDir(s.windFromDeg)} · ${s.waveH.toFixed(1)} m` : 'No forecast');
+      html += cell('Wind / waves now', s && s.valid ? `${Math.round(kmh(s.windKt))} km/h ${compassDir(s.windFromDeg)} · ${s.waveH.toFixed(1)} m` : 'No forecast');
     }
     const at = gpsPt || anchor(), sun = sunTimes(dayStart(now), at.lat, at.lon), left = (sun[1] - now) / 60000;
     html += cell('Sunset', `${hm(sun[1])}${left > 0 ? ` · ${Math.floor(left / 60)}h ${Math.floor(left % 60)}m` : ' · dark'}`);

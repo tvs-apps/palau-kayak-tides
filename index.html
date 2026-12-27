@@ -299,8 +299,8 @@
   .chkRow { font-size: 12.5px; display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin: 8px 0; line-height: 1.35; }
   .chkRow input[type="checkbox"] { width: 18px; height: 18px; margin-top: 1px; flex-shrink: 0; }
 
-  /* ===== v15 Paddle UI ===== */
-  :root { --region: #2dd4bf; --hud-bot-h: 260px; }
+  /* ===== v16 Paddle UI ===== */
+  :root { --region: #2dd4bf; --hud-bot-h: 230px; }
   :root[data-region="tas"] { --region: #fb923c; }
   #hudTop, #legacyDock, #tapCard, #gpsPill, #popBackdrop, #popMode, #popMap, #popTools { display: none !important; }
   #topBar { position: fixed; top: calc(var(--safe-t) + 6px); left: 8px; right: 8px; max-width: 520px; margin: 0 auto; display: flex; gap: 6px; z-index: 41; }
@@ -357,6 +357,39 @@
 
   body.sheetFull #fabs, body.sheetFull #legend, body.sheetFull #layerPanel { display: none !important; }
   #pane-paddle .btnRow { margin: 4px 0; }
+  /* compact sheet */
+  #hudBottom, #hudBottom[data-snap="half"] { --safe-pad: max(calc(var(--safe-b) - 18px), 0px); height: calc(212px + var(--safe-pad)); padding: 0 6px; transition: height .22s ease; touch-action: pan-y; }
+  #hudBottom[data-snap="mini"] { height: calc(54px + var(--safe-pad)); }
+  #hudBottom[data-snap="full"] { height: 84dvh; }
+  #hudBottom.dragging { transition: none; }
+  #hudBottom[data-snap="mini"] #sheetBody { display: none; }
+  #grab { height: 16px; }
+  #grab::before { margin: 6px auto; }
+  #hudBottom[data-snap="mini"] #grab { flex: 1; }
+  #sheetBody { overscroll-behavior: contain; }
+  #tabs { padding-bottom: var(--safe-pad); }
+  #tabs button { min-height: 38px; height: 38px; display: flex; align-items: center; justify-content: center; gap: 4px; font-size: 11.5px; }
+  #tabs button b { display: inline; font-size: 14px; }
+  .placeRow { gap: 5px; height: 30px; }
+  #placeName { font-size: 12.5px; line-height: 15px; }
+  #placeSub { font-size: 10px; line-height: 13px; }
+  #uiNow { min-height: 28px; padding: 2px 7px; font-size: 11px; }
+  #daySeg { flex: none !important; display: flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+  #daySeg button { border: 0; background: transparent; color: var(--muted); height: 27px; padding: 0 7px; font: 700 11px -apple-system, sans-serif; }
+  #daySeg button.on { background: #cbd5e1; color: #0f172a; }
+  #readout { display: flex; justify-content: space-between; height: 18px; align-items: center; white-space: nowrap; overflow: hidden; }
+  #readout i { font-style: normal; font-size: 9px; color: var(--muted); text-transform: uppercase; margin-right: 3px; }
+  #readout b { font-size: 12px; }
+  #chart { border-radius: 6px; background: #fff; margin: 0; }
+  #moreInfo #dayChips { margin-top: 8px; }
+  .btnRow .btn { padding-left: 4px; padding-right: 4px; }
+  #pane-paddle .big .tile b { font-size: 20px; }
+  #pane-paddle .btnRow .btn { min-height: 38px; }
+  #grab { height: 18px; cursor: pointer; }
+  #grab::before { margin: 7px auto; }
+  .placeRow { height: 29px; }
+  #hudBottom:not([data-snap="full"]) #pane-now { overflow: hidden; }
+  #daySeg button { height: 26px; }
 </style>
 </head>
 <body>
@@ -439,7 +472,7 @@
     <button id="btnPacks" class="btn">📦 Offline Map Packs</button>
   </div>
   <div class="popFooter">
-    <span id="appVerText">v16 · Dec 27 16:10</span>
+    <span id="appVerText">v17 · Dec 28 07:25</span>
     <button id="btnCheckUpdate" class="btn sm" style="min-height:26px;padding:2px 8px;font-size:11px;">↻ Update</button>
   </div>
 </div>
@@ -713,7 +746,7 @@
   </div>
 </div>
 
-<!-- v15 Paddle UI -->
+<!-- v16 Paddle UI -->
 <div id="topBar">
   <div id="regionSeg" role="tablist" aria-label="Region">
     <button data-region="palau">Palau</button>
@@ -733,19 +766,20 @@
     <section id="pane-now" class="pane on">
       <div class="placeRow">
         <div><div id="placeName">—</div><div id="placeSub">Tap the map to choose a spot</div></div>
-        <button id="uiPlay" class="btn sm">▶</button>
+        <div id="daySeg"><button data-n="1">1-Day</button><button data-n="3">3-Day</button><button data-n="5">5-Day</button></div>
         <button id="uiNow" class="btn sm">Now</button>
       </div>
-      <div class="tiles">
-        <div class="tile"><i>Tide</i><b id="tTide">—</b><span id="tTideSub">&nbsp;</span></div>
-        <div class="tile"><i>Current</i><b id="tCur">—</b><span id="tCurSub">&nbsp;</span></div>
-        <div class="tile"><i>Wind kt</i><b id="tWind">—</b><span id="tWindSub">&nbsp;</span></div>
-        <div class="tile"><i>Waves</i><b id="tWave">—</b><span id="tWaveSub">&nbsp;</span></div>
+      <div id="readout">
+        <span><i>Tide</i><b id="tTide">—</b></span>
+        <span><i>Wind km/h</i><b id="tWind">—</b></span>
+        <span><i>Wave</i><b id="tWave">—</b></span>
+        <span><i>Cur</i><b id="tCur">—</b></span>
       </div>
-      <div id="dayChips"></div>
       <div id="chartWrap"><canvas id="chart"></canvas></div>
       <div id="moreInfo">
+        <div id="dayChips"></div>
         <div class="btnRow">
+          <button id="uiPlay" class="btn">▶ Play</button>
           <button id="uiAddRoute" class="btn">+ Route</button>
           <button id="uiSavePin" class="btn">+ Pin</button>
           <button id="uiDate" class="btn">Pick date</button>
