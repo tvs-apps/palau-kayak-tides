@@ -1,4 +1,4 @@
-const CACHE_NAME = 'palau-flow-app-v14';
+const CACHE_NAME = 'palau-flow-app-v16';
 const ASSETS = [
   './',
   './index.html',

@@ -9,7 +9,7 @@
 <link rel="manifest" href="./manifest.json" />
 <link rel="apple-touch-icon" href="./icon-180.png" />
 <link rel="icon" href="./icon.svg" type="image/svg+xml" />
-<title>Palau Kayak Nav, Tides & Weather</title>
+<title>Paddle Nav</title>
 <style>
   :root {
     --bg: #06131d; --panel: rgba(8, 22, 34, 0.92); --border: rgba(148, 200, 230, 0.25);
@@ -298,6 +298,65 @@
   .fieldLbl { font-size: 11.5px; color: var(--muted); margin: 8px 0 3px; display: block; }
   .chkRow { font-size: 12.5px; display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin: 8px 0; line-height: 1.35; }
   .chkRow input[type="checkbox"] { width: 18px; height: 18px; margin-top: 1px; flex-shrink: 0; }
+
+  /* ===== v15 Paddle UI ===== */
+  :root { --region: #2dd4bf; --hud-bot-h: 260px; }
+  :root[data-region="tas"] { --region: #fb923c; }
+  #hudTop, #legacyDock, #tapCard, #gpsPill, #popBackdrop, #popMode, #popMap, #popTools { display: none !important; }
+  #topBar { position: fixed; top: calc(var(--safe-t) + 6px); left: 8px; right: 8px; max-width: 520px; margin: 0 auto; display: flex; gap: 6px; z-index: 41; }
+  #regionSeg { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; background: var(--panel); border: 2px solid var(--region); border-radius: 14px; }
+  #regionSeg button { border: 0; border-radius: 10px; min-height: 40px; background: transparent; color: var(--muted); font: 800 15px inherit; font-family: inherit; }
+  #regionSeg button.on { background: var(--region); color: #04131f; }
+  #wxPill { min-width: 76px; border-radius: 14px; background: var(--panel); border: 1px solid var(--border); color: var(--text); font: 700 11px/1.25 -apple-system, sans-serif; }
+  #wxPill.live { border-color: var(--good); } #wxPill.stale { border-color: var(--warn); color: #fde68a; }
+  #fabs { position: fixed; right: 8px; top: calc(var(--safe-t) + 60px); display: flex; flex-direction: column; gap: 8px; z-index: 30; }
+  .fab { width: 44px; height: 44px; border-radius: 13px; background: var(--panel); color: var(--text); border: 1px solid var(--border); font-size: 18px; }
+  .fab.on { background: var(--accent); color: #04131f; }
+  #legend { left: 8px; right: auto; top: calc(var(--safe-t) + 60px); }
+  #layerPanel { position: fixed; right: 60px; top: calc(var(--safe-t) + 60px); width: min(270px, calc(100vw - 76px)); z-index: 45; display: none; background: #0a1e2e; border: 1px solid var(--border); border-radius: 14px; padding: 10px; box-shadow: 0 14px 36px rgba(0,0,0,.55); }
+  #layerPanel.show { display: block; }
+  #layerPanel > * { margin-bottom: 8px; width: 100%; }
+  #wxNotice { display: none !important; }
+
+  #hudBottom { left: 0; right: 0; bottom: 0; max-width: 560px; padding: 0 10px var(--safe-b); border-radius: 18px 18px 0 0; border-bottom: 0; background: rgba(8,22,34,.97); height: calc(286px + var(--safe-b)); display: flex; flex-direction: column; z-index: 26; }
+  #hudBottom[data-snap="mini"] { height: calc(126px + var(--safe-b)); }
+  #hudBottom[data-snap="full"] { height: min(86dvh, calc(100dvh - var(--safe-t) - 60px)); }
+  #grab { flex: none; height: 22px; touch-action: none; cursor: grab; }
+  #grab::before { content: ""; display: block; width: 44px; height: 5px; margin: 8px auto; border-radius: 9px; background: rgba(148,200,230,.45); }
+  #sheetBody { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+  #tabs { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--border); }
+  #tabs button { background: none; border: 0; color: var(--muted); min-height: 50px; font: 700 11px -apple-system, sans-serif; }
+  #tabs button b { display: block; font-size: 18px; line-height: 1.3; }
+  #tabs button.on { color: var(--region); }
+  .pane { display: none; } .pane.on { display: block; }
+
+  .placeRow { display: flex; align-items: center; gap: 6px; }
+  .placeRow > div { flex: 1; min-width: 0; }
+  #placeName { font-size: 14px; font-weight: 800; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #placeSub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin: 6px 0; }
+  .tile { background: rgba(255,255,255,.06); border-radius: 10px; padding: 4px 6px; min-width: 0; }
+  .tile i { display: block; font-style: normal; font-size: 9.5px; color: var(--muted); text-transform: uppercase; }
+  .tile b { display: block; font-size: 17px; white-space: nowrap; }
+  .tile span { display: block; font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+  #hudBottom[data-snap="mini"] #dayChips, #hudBottom[data-snap="mini"] #chartWrap, #hudBottom[data-snap="mini"] #moreInfo { display: none; }
+  #dayChips { display: flex; gap: 5px; overflow-x: auto; margin-bottom: 5px; scrollbar-width: none; }
+  #dayChips button { flex: none; min-height: 30px; padding: 0 11px; border-radius: 99px; border: 1px solid var(--border); background: transparent; color: var(--muted); font: 700 11.5px -apple-system, sans-serif; }
+  #dayChips button.on { background: var(--accent); color: #04131f; }
+  #chart { display: block; width: 100%; touch-action: none; border-radius: 10px; background: rgba(0,0,0,.3); }
+  .infoList { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; margin: 8px 0; font-size: 12px; }
+  .infoList div { background: rgba(255,255,255,.05); border-radius: 9px; padding: 6px 8px; }
+  .infoList i { display: block; font-style: normal; color: var(--muted); font-size: 10px; }
+  .btnRow { display: flex; gap: 6px; margin: 6px 0; } .btnRow .btn { flex: 1; min-height: 44px; }
+
+  #pane-route #routePanel { position: static; max-width: none; max-height: none; display: block; border: 0; background: none; padding: 0; box-shadow: none; overflow: visible; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  #pane-route #btnRouteClose, #pane-route #btnRouteMini { display: none; }
+  #pane-route #driftCard { position: static; max-width: none; max-height: none; margin-top: 8px; }
+  .big { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin: 4px 0; }
+  .big .tile b { font-size: 26px; }
+
+  body.sheetFull #fabs, body.sheetFull #legend, body.sheetFull #layerPanel { display: none !important; }
+  #pane-paddle .btnRow { margin: 4px 0; }
 </style>
 </head>
 <body>
@@ -380,7 +439,7 @@
     <button id="btnPacks" class="btn">📦 Offline Map Packs</button>
   </div>
   <div class="popFooter">
-    <span id="appVerText">v14 · Dec 27 · PPACK002</span>
+    <span id="appVerText">v16 · Dec 27 16:10</span>
     <button id="btnCheckUpdate" class="btn sm" style="min-height:26px;padding:2px 8px;font-size:11px;">↻ Update</button>
   </div>
 </div>
@@ -476,7 +535,7 @@
 </div>
 
 <!-- Switchable Bottom Timeline Dock (24h | 7d Windy | Mini) -->
-<div id="hudBottom" data-tl="24h">
+<div id="legacyDock" data-tl="mini">
   <div class="timeRow">
     <div class="timeBtns">
       <button id="btnPlay" class="btn sm">▶</button>
@@ -526,7 +585,7 @@
       <button id="btnCloseWx" class="btn sm">Done</button>
     </div>
     <div id="wxMetaBanner" style="font-size:12.5px;color:var(--muted);line-height:1.45;margin-bottom:10px;">
-      Fetch a 7-day Open-Meteo marine & wind forecast on Koror Wi-Fi. Stored locally (~200 KB) for full offline Windy-style overlays in the Rock Islands.
+      Fetch a 7-day Open-Meteo marine & wind forecast while you have Wi-Fi. Stored locally (~200 KB) for full offline Windy-style overlays in the Rock Islands.
     </div>
 
     <button id="btnFetchWx" class="btn active" style="width:100%;padding:11px;font-size:14px;margin-bottom:7px;">
@@ -608,7 +667,7 @@
     <div style="display:flex;gap:6px;margin-bottom:8px;">
       <button id="pinsTabPins" class="btn sm active" style="flex:1;">My Pins</button>
       <button id="pinsTabRoutes" class="btn sm" style="flex:1;">Saved Routes</button>
-      <button id="pinsTabPalau" class="btn sm" style="flex:1;">Palau POIs</button>
+      <button id="pinsTabPalau" class="btn sm" style="flex:1;">Places</button>
     </div>
     <input id="pinsSearch" type="text" placeholder="Search markers or routes..." style="width:100%;margin-bottom:6px;" />
     <div id="groupStyleBar" style="margin-bottom:6px;"></div>
@@ -652,6 +711,77 @@
       <button id="btnDeletePinEdit" class="btn bad" style="padding:10px 14px;">Delete</button>
     </div>
   </div>
+</div>
+
+<!-- v15 Paddle UI -->
+<div id="topBar">
+  <div id="regionSeg" role="tablist" aria-label="Region">
+    <button data-region="palau">Palau</button>
+    <button data-region="tas">Tasmania</button>
+  </div>
+  <button id="wxPill">Weather<br>none</button>
+</div>
+<div id="fabs">
+  <button id="fabLayers" class="fab" aria-label="Map layers">◫</button>
+  <button id="fabGps" class="fab" aria-label="My location">◎</button>
+</div>
+<div id="layerPanel"></div>
+
+<div id="hudBottom" data-snap="half" data-tl="mini">
+  <div id="grab"></div>
+  <div id="sheetBody">
+    <section id="pane-now" class="pane on">
+      <div class="placeRow">
+        <div><div id="placeName">—</div><div id="placeSub">Tap the map to choose a spot</div></div>
+        <button id="uiPlay" class="btn sm">▶</button>
+        <button id="uiNow" class="btn sm">Now</button>
+      </div>
+      <div class="tiles">
+        <div class="tile"><i>Tide</i><b id="tTide">—</b><span id="tTideSub">&nbsp;</span></div>
+        <div class="tile"><i>Current</i><b id="tCur">—</b><span id="tCurSub">&nbsp;</span></div>
+        <div class="tile"><i>Wind kt</i><b id="tWind">—</b><span id="tWindSub">&nbsp;</span></div>
+        <div class="tile"><i>Waves</i><b id="tWave">—</b><span id="tWaveSub">&nbsp;</span></div>
+      </div>
+      <div id="dayChips"></div>
+      <div id="chartWrap"><canvas id="chart"></canvas></div>
+      <div id="moreInfo">
+        <div class="btnRow">
+          <button id="uiAddRoute" class="btn">+ Route</button>
+          <button id="uiSavePin" class="btn">+ Pin</button>
+          <button id="uiDate" class="btn">Pick date</button>
+        </div>
+        <div id="infoList" class="infoList"></div>
+      </div>
+    </section>
+    <section id="pane-route" class="pane"></section>
+    <section id="pane-paddle" class="pane">
+      <div class="big">
+        <div class="tile"><i>Speed km/h</i><b id="pSog">—</b></div>
+        <div class="tile"><i>Heading</i><b id="pCog">—</b></div>
+        <div class="tile"><i>Distance km</i><b id="pDist">0.00</b></div>
+      </div>
+      <div class="btnRow">
+        <button id="pRec" class="btn good">● Start paddle</button>
+        <button id="pMark" class="btn">Mark spot</button>
+      </div>
+      <div class="btnRow">
+        <button id="pAwake" class="btn">Keep screen on</button>
+        <button id="pExport" class="btn">Export track</button>
+      </div>
+      <div id="pList" class="infoList"></div>
+    </section>
+    <section id="pane-more" class="pane">
+      <div class="btnRow"><button id="mPacks" class="btn">Offline packs</button><button id="mPins" class="btn">Pins & GPX</button></div>
+      <div class="btnRow"><button id="mWx" class="btn">Weather download</button><button id="mUpdate" class="btn">Update app</button></div>
+      <p style="font-size:12px;color:var(--muted);line-height:1.5">Model tides, currents and forecasts are estimates and have not been checked for every location. Confirm with official tide tables and the marine forecast before you launch, and carry your usual safety gear.</p>
+    </section>
+  </div>
+  <nav id="tabs">
+    <button data-tab="now" class="on"><b>≈</b>Conditions</button>
+    <button data-tab="route"><b>➤</b>Route</button>
+    <button data-tab="paddle"><b>◉</b>Paddle</button>
+    <button data-tab="more"><b>☰</b>More</button>
+  </nav>
 </div>
 
 <script src="./gpx-kml.js"></script>

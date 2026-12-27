@@ -1,22 +1,82 @@
+// Region registry (Palau / Tasmania): time zone, weather grid, map presets
+window.PaddleRegion = (() => {
+  'use strict';
+  const grid = (a, b, n) => Array.from({ length: n }, (_, i) => +(a + (b - a) * i / (n - 1)).toFixed(2));
+  const pts = (s) => s.split(' ').map((p) => { const [lat, lon] = p.split(',').map(Number); return { lat, lon }; });
+  const LIST = {
+    palau: {
+      id: 'palau', name: 'Palau', tz: 'Pacific/Palau', abbr: 'PWT', datum: 'MLLW',
+      wxKey: 'palau_weather_pack_v1',
+      lats: [6.95, 7.11, 7.27, 7.43], lons: [134.10, 134.28, 134.46, 134.64],
+      marine: pts('6.90,134.05 6.90,134.36 6.90,134.68 7.18,134.05 7.18,134.68 7.46,134.05 7.46,134.36 7.46,134.68'),
+      bbox: [133.8, 6.7, 134.9, 8.45], anchor: { lon: 134.35, lat: 7.18, label: 'Rock Islands' },
+      presets: {
+        full: { name: 'Whole model', lon: 134.345, lat: 7.185, spanKm: 52 },
+        koror: { name: 'Koror / Malakal', lon: 134.465, lat: 7.325, spanKm: 13 },
+        kb: { name: 'KB Bridge', lon: 134.504, lat: 7.362, spanKm: 6 },
+        lighthouse: { name: 'Lighthouse Pass', lon: 134.462, lat: 7.285, spanKm: 9 },
+        ulong: { name: 'Ulong Channel', lon: 134.250, lat: 7.282, spanKm: 8 },
+        ngerumekaol: { name: 'Ngerumekaol Pass', lon: 134.258, lat: 7.270, spanKm: 7 },
+        german: { name: 'German Channel', lon: 134.282, lat: 7.128, spanKm: 8 },
+        denges: { name: 'Denges Pass', lon: 134.416, lat: 7.175, spanKm: 9 },
+        peleliu: { name: 'Peleliu North', lon: 134.255, lat: 7.030, spanKm: 13 },
+      },
+    },
+    tas: {
+      id: 'tas', name: 'Tasmania', tz: 'Australia/Hobart', abbr: 'Hobart', datum: 'model datum',
+      wxKey: 'tas_weather_pack_v1',
+      lats: grid(-43.7, -39.5, 6), lons: grid(143.8, 148.5, 6),
+      marine: pts('-39.9,144.0 -40.3,146.0 -40.3,147.2 -40.2,148.6 -41.0,148.7 -42.2,148.6 -43.2,148.2 -43.8,147.2 -43.8,146.0 -42.8,145.0 -41.6,144.4 -40.8,144.2'),
+      bbox: [143.5, -44.0, 149.0, -39.2], anchor: { lon: 147.36, lat: -42.93, label: 'Derwent estuary' },
+      presets: {
+        full: { name: 'Whole model', lon: 146.6, lat: -41.6, spanKm: 480 },
+        derwent: { name: 'Hobart / Derwent', lon: 147.37, lat: -42.93, spanKm: 30 },
+        dentre: { name: "D'Entrecasteaux Channel", lon: 147.25, lat: -43.25, spanKm: 40 },
+        tasman: { name: 'Tasman Peninsula', lon: 147.85, lat: -43.07, spanKm: 40 },
+        dunalley: { name: 'Dunalley / Denison Canal', lon: 147.81, lat: -42.89, spanKm: 8 },
+        maria: { name: 'Maria Island', lon: 148.05, lat: -42.63, spanKm: 40 },
+        freycinet: { name: 'Freycinet', lon: 148.28, lat: -42.18, spanKm: 30 },
+        tamar: { name: 'Tamar mouth', lon: 146.80, lat: -41.08, spanKm: 14 },
+        sorell: { name: 'Port Sorell', lon: 146.56, lat: -41.15, spanKm: 10 },
+        banks: { name: 'Banks Strait', lon: 148.10, lat: -40.70, spanKm: 40 },
+        macquarie: { name: 'Hells Gates', lon: 145.22, lat: -42.22, spanKm: 10 },
+      },
+    },
+  };
+  let id = localStorage.getItem('paddle_region') === 'tas' ? 'tas' : 'palau';
+  const fmts = {}, memo = new Map();
+  const cur = () => LIST[id];
+  // UTC offset of the active region at a given instant (handles Tasmanian daylight saving)
+  function off(utcMs) {
+    const k = id + Math.floor(utcMs / 900000);
+    let v = memo.get(k);
+    if (v !== undefined) return v;
+    const f = fmts[id] || (fmts[id] = new Intl.DateTimeFormat('en-US', { timeZone: cur().tz, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }));
+    const p = {};
+    for (const x of f.formatToParts(new Date(utcMs))) p[x.type] = +x.value;
+    v = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute) - Math.floor(utcMs / 60000) * 60000;
+    if (memo.size > 20000) memo.clear();
+    memo.set(k, v);
+    return v;
+  }
+  const toUtc = (localMs) => localMs - off(localMs - off(localMs));
+  return {
+    LIST, cur, off, toUtc,
+    abbr: () => cur().abbr,
+    set(next) { if (LIST[next]) { id = next; localStorage.setItem('paddle_region', next); } },
+    ofName: (s) => (/tas|bass|hobart|tamar|derwent/i.test(s) ? 'tas' : 'palau'),
+  };
+})();
+
 // Open-Meteo 7-Day Offline Weather Pack + 150m Terrain Wind-Shadow & Barrier Reef Wave Physics
 window.PalauWeather = (() => {
   'use strict';
 
   const KT_PER_MS = 1.94384449;
-  const PWT_OFFSET_MS = 9 * 3600 * 1000;
-  const STORAGE_KEY = 'palau_weather_pack_v1';
+  const RG = window.PaddleRegion;
+  let STORAGE_KEY = RG.cur().wxKey;
 
-  // 4x4 spatial grid across Southern Lagoon & Koror -> Peleliu
-  const WX_LATS = [6.95, 7.11, 7.27, 7.43];
-  const WX_LONS = [134.10, 134.28, 134.46, 134.64];
-
-  // 8 deep-ocean offshore perimeter anchors surrounding Palau's outer barrier reef
-  // (avoids masked nulls on interior island cells & gives clean incident ocean swell)
-  const MARINE_PTS = [
-    { lat: 6.90, lon: 134.05 }, { lat: 6.90, lon: 134.36 }, { lat: 6.90, lon: 134.68 },
-    { lat: 7.18, lon: 134.05 },                             { lat: 7.18, lon: 134.68 },
-    { lat: 7.46, lon: 134.05 }, { lat: 7.46, lon: 134.36 }, { lat: 7.46, lon: 134.68 },
-  ];
+  let WX_LATS = RG.cur().lats, WX_LONS = RG.cur().lons, MARINE_PTS = RG.cur().marine;
 
   const WMO_TEXT = {
     0: 'Clear sky', 1: 'Mainly clear', 2: 'Partly cloudy', 3: 'Overcast',
@@ -48,7 +108,9 @@ window.PalauWeather = (() => {
   let snapWx = null; // array of 16 interpolated point states
   let snapMr = null; // array of 8 interpolated marine states
 
-  // Load persisted weather pack on startup
+  // Load persisted weather pack for the active region
+  function loadStored() {
+  pack = null;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
@@ -59,6 +121,15 @@ window.PalauWeather = (() => {
     }
   } catch (err) {
     console.warn('Weather cache load failed:', err);
+  }
+  }
+  loadStored();
+
+  function setRegion() {
+    const r = RG.cur();
+    STORAGE_KEY = r.wxKey; WX_LATS = r.lats; WX_LONS = r.lons; MARINE_PTS = r.marine;
+    snapUtcMs = NaN; snapWx = null; snapMr = null; microCacheKey = '';
+    loadStored();
   }
 
   function savePack(p) {
@@ -714,9 +785,11 @@ window.PalauWeather = (() => {
     const nearCol = Math.max(0, Math.min(T.wx - 1, Math.round(fx)));
     const nearRow = Math.max(0, Math.min(T.wy - 1, Math.round(fy)));
     const nearIdx = nearRow * w + nearCol;
-    const elevHere = dem ? sampleElevAtMerc(mx, my) : 0;
+    const b = dem && dem.mercBounds;
+    const onDem = !!b && mx >= b[0] && mx <= b[2] && my >= b[1] && my <= b[3];
+    const elevHere = onDem ? sampleElevAtMerc(mx, my) : 0;
     return {
-      land: dem ? (elevHere >= 1.0) : (T.landMask[nearIdx] === 1),
+      land: onDem ? (elevHere >= 1.0) : (T.landMask[nearIdx] === 1),
       depthMsl: T.depthMsl[i00] * w00 + T.depthMsl[i10] * w10 + T.depthMsl[i01] * w01 + T.depthMsl[i11] * w11,
       windExp: windExpGrid[i00] * w00 + windExpGrid[i10] * w10 + windExpGrid[i01] * w01 + windExpGrid[i11] * w11,
       fetchM: fetchGrid[i00] * w00 + fetchGrid[i10] * w10 + fetchGrid[i01] * w01 + fetchGrid[i11] * w11,
@@ -995,11 +1068,11 @@ window.PalauWeather = (() => {
   function getDailySummaries() {
     if (!pack) return [];
     const byDay = new Map();
-    const midWx = pack.wxPts[5] || pack.wxPts[0]; // Central Rock Islands
+    const midWx = pack.wxPts[Math.floor(pack.wxPts.length * 0.4)] || pack.wxPts[0];
     const eastMr = pack.marinePts[4] || pack.marinePts[0]; // Eastern offshore swell
 
     for (let i = 0; i < pack.timesUtcMs.length; i++) {
-      const d = new Date(pack.timesUtcMs[i] + PWT_OFFSET_MS);
+      const d = new Date(pack.timesUtcMs[i] + RG.off(pack.timesUtcMs[i]));
       const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
       if (!byDay.has(key)) {
         byDay.set(key, { dateStr: key, maxWindKt: 0, maxGustKt: 0, windDirSumU: 0, windDirSumV: 0, maxSwellM: 0, rainMm: 0, worstCode: 0 });
@@ -1094,6 +1167,7 @@ window.PalauWeather = (() => {
   }
 
   return {
+    setRegion,
     initTerrainFromCore,
     loadElevationBuffer,
     loadWindAtlasBuffer,

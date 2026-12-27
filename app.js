@@ -2,24 +2,12 @@
   'use strict';
 
   const KT_PER_MS = 1.94384449;
-  const PWT_OFFSET_MS = 9 * 3600 * 1000;
+  const RG = window.PaddleRegion;
   const R_MERC = 6378137.0;
   const MAX_MERC = Math.PI * R_MERC;
   const STRIDE_X = 2097152.0;
   const STRIDE_Z = 4398046511104.0;
   const WX = window.PalauWeather;
-
-  const PRESETS = {
-    full:        { lon: 134.345, lat: 7.185, spanKm: 52 },
-    koror:       { lon: 134.465, lat: 7.325, spanKm: 13 },
-    kb:          { lon: 134.504, lat: 7.362, spanKm: 6 },
-    lighthouse:  { lon: 134.462, lat: 7.285, spanKm: 9 },
-    ulong:       { lon: 134.250, lat: 7.282, spanKm: 8 },
-    ngerumekaol: { lon: 134.258, lat: 7.270, spanKm: 7 },
-    german:      { lon: 134.282, lat: 7.128, spanKm: 8 },
-    denges:      { lon: 134.416, lat: 7.175, spanKm: 9 },
-    peleliu:     { lon: 134.255, lat: 7.030, spanKm: 13 },
-  };
 
   const CAT_META = {
     camp:    { label: 'Camps',   sym: '▲', color: '#10b981' },
@@ -80,7 +68,7 @@
 
   // Default to today's PWT date (clamped to 2026..2030)
   function getTodayPwt() {
-    const d = new Date(Date.now() + PWT_OFFSET_MS);
+    const d = new Date(Date.now() + RG.off(Date.now()));
     const y = Math.max(2026, Math.min(2030, d.getUTCFullYear()));
     const dateStr = `${y}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
     const min = (Math.round((d.getUTCHours() * 60 + d.getUTCMinutes()) / 15) * 15) % 1440;
@@ -174,11 +162,11 @@
     return dirs[Math.round(((deg % 360) + 360) % 360 / 22.5) % 16];
   }
   function fmtPwtTime(utcMs) {
-    const d = new Date(utcMs + PWT_OFFSET_MS);
-    return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} PWT`;
+    const d = new Date(utcMs + RG.off(utcMs));
+    return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} ${RG.abbr()}`;
   }
   function fmtPwtDateTime(utcMs) {
-    const d = new Date(utcMs + PWT_OFFSET_MS);
+    const d = new Date(utcMs + RG.off(utcMs));
     return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')} ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
   }
   function fmtDur(sec) {
@@ -187,7 +175,7 @@
     return h > 0 ? `${h}h ${String(rm).padStart(2, '0')}m` : `${rm}m`;
   }
   function setMapClockFromUtcMs(utcMs) {
-    const d = new Date(utcMs + PWT_OFFSET_MS);
+    const d = new Date(utcMs + RG.off(utcMs));
     const y = Math.max(2026, Math.min(2030, d.getUTCFullYear()));
     selDateStr = `${y}-${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}`;
     selMin = (Math.round((d.getUTCHours() * 60 + d.getUTCMinutes()) / 15) * 15) % 1440;
@@ -371,6 +359,7 @@
       WX.initTerrainFromCore({ ...H, nx: H.ovNx, ny: H.ovNy }, ovDepthU8);
     }
 
+    if (applyRegion(H.mercBounds[1] < 0 ? 'tas' : 'palau') && routePoints.length < 2) routeAnalysis = null;
     activeCoreFilename = file.name;
     try { localStorage.setItem('palau_active_core_v1', file.name); } catch (_) {}
     loadedPacks.set(file.name, { filename: file.name, kind: 'core', name: meta.name || '50m Currents + Reef', size: file.size, pinned, file });
@@ -490,7 +479,7 @@
 
   function getSelectedUtcMs() {
     const [Y, M, D] = selDateStr.split('-').map(Number);
-    return Date.UTC(Y, M - 1, D, 0, 0, 0) - PWT_OFFSET_MS + selMin * 60000;
+    return RG.toUtc(Date.UTC(Y, M - 1, D, 0, 0, 0)) + selMin * 60000;
   }
 
   function updateActiveHarmonicWeights() {
@@ -1259,8 +1248,8 @@
   const WK_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
   function pwtMidnightUtc(utcMs) {
-    const d = new Date(utcMs + PWT_OFFSET_MS);
-    return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0) - PWT_OFFSET_MS;
+    const d = new Date(utcMs + RG.off(utcMs));
+    return RG.toUtc(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0));
   }
 
   function getTimelineAnchor() {
@@ -1297,7 +1286,7 @@
       if (!WX.isUtcCovered(t)) break;
       const s = WX.sampleAtMerc(anc.mx, anc.my, t, 0, 0, 0);
       if (s && s.valid && s.precipMm >= 0.35) {
-        const d = new Date(t + PWT_OFFSET_MS);
+        const d = new Date(t + RG.off(t));
         const hh = `${String(d.getUTCHours()).padStart(2, '0')}:00`;
         const storm = (s.wxCode >= 95) || s.wxIcon === '⛈' || s.precipMm >= 6.0;
         return {
@@ -1388,7 +1377,7 @@
     };
     for (let d = 0; d < 7; d++) {
       const dUtc = startUtc + d * 86400000;
-      const dt = new Date(dUtc + PWT_OFFSET_MS);
+      const dt = new Date(dUtc + RG.off(dUtc));
       let maxWind = 0, maxGust = 0, maxWave = 0, rainSum = 0, bestRank = -1, dayIcon = '';
       let wxCount = 0;
       for (let k = 0; k < 8; k++) {
@@ -1638,143 +1627,7 @@
     }
   }
 
-  function drawTideChart() {
-    const selUtc = getSelectedUtcMs();
-    const dPwt = new Date(selUtc + PWT_OFFSET_MS);
-    const hh = String(dPwt.getUTCHours()).padStart(2, '0');
-    const mm = String(dPwt.getUTCMinutes()).padStart(2, '0');
-    document.getElementById('clockLabel').textContent =
-      `${WK_DAYS[dPwt.getUTCDay()]} ${dPwt.getUTCDate()} ${WK_MONTHS[dPwt.getUTCMonth()]} · ${hh}:${mm} PWT`;
-
-    // Update live Rain/Squall chip
-    const rainInfo = computeRainChipInfo(selUtc);
-    const chip = document.getElementById('wxChip24');
-    if (chip) {
-      chip.textContent = rainInfo.shortTxt;
-      chip.className = `btn sm wxChip ${rainInfo.cls}`;
-    }
-
-    // Update tide summary line (with rain chip included when in Mini or 7d mode)
-    let tideSummaryTxt = 'Load Core Pack to start';
-    let day0Utc = null, N = 96, vals = null;
-    if (H) {
-      const [Y, M, D] = selDateStr.split('-').map(Number);
-      day0Utc = Date.UTC(Y, M - 1, D, 0, 0, 0) - PWT_OFFSET_MS;
-      vals = new Float32Array(N + 1);
-      const wc = new Float64Array(6), ws = new Float64Array(6);
-      for (let i = 0; i <= N; i++) {
-        computeWeightsAtUtcMs(day0Utc + i * 900000, wc, ws);
-        vals[i] = evalMalakalMllw(wc, ws);
-      }
-      const curIdx = Math.min(N, Math.round(selMin / 15));
-      const trend = curIdx < N && vals[curIdx + 1] > vals[curIdx] ? '▲' : '▼';
-      tideSummaryTxt = `Malakal ${vals[curIdx].toFixed(2)}m ${trend}`;
-    }
-    if (rainInfo.covered && timelineMode !== '24h') {
-      tideSummaryTxt += ` · ${rainInfo.shortTxt}`;
-    }
-    document.getElementById('tideLabel').textContent = tideSummaryTxt;
-
-    if (timelineMode === 'mini') return;
-    if (timelineMode === '7d') {
-      drawWeekTimeline();
-      return;
-    }
-
-    // --- 24h Detail Timeline (Day/Night + Rain Track + Tide Curve) ---
-    const rect = tideCanvas.getBoundingClientRect();
-    const w = Math.max(100, Math.round(rect.width)), h = Math.max(44, Math.round(rect.height));
-    tideCanvas.width = w * dpr; tideCanvas.height = h * dpr;
-    tideCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    tideCtx.clearRect(0, 0, w, h);
-
-    if (day0Utc == null) {
-      const [Y, M, D] = selDateStr.split('-').map(Number);
-      day0Utc = Date.UTC(Y, M - 1, D, 0, 0, 0) - PWT_OFFSET_MS;
-    }
-
-    // Night shading (~00:00-06:00 and 18:15-24:00 in Palau)
-    tideCtx.fillStyle = 'rgba(2, 8, 16, 0.42)';
-    tideCtx.fillRect(0, 0, (6 / 24) * w, h);
-    tideCtx.fillRect((18.25 / 24) * w, 0, (5.75 / 24) * w, h);
-
-    // Hour gridlines
-    tideCtx.strokeStyle = 'rgba(255,255,255,0.10)'; tideCtx.lineWidth = 1;
-    tideCtx.fillStyle = 'rgba(147,180,200,0.65)'; tideCtx.font = '9.5px sans-serif'; tideCtx.textAlign = 'left';
-    for (const hr of [0, 6, 12, 18]) {
-      const gx = (hr / 24) * w;
-      tideCtx.beginPath(); tideCtx.moveTo(gx, 0); tideCtx.lineTo(gx, h); tideCtx.stroke();
-      tideCtx.fillText(`${String(hr).padStart(2, '0')}:00`, gx + 3, h - 3);
-    }
-
-    // Integrated Rain Bars + Weather Icons along top strip
-    const anc = getTimelineAnchor();
-    if (WX.isUtcCovered(day0Utc + 12 * 3600000)) {
-      let maxRainDay = 0;
-      for (let hr = 0; hr < 24; hr++) {
-        const s = WX.sampleAtMerc(anc.mx, anc.my, day0Utc + hr * 3600000, 0, 0, 0);
-        if (!s || !s.valid) continue;
-        const x = (hr / 24) * w;
-        const bw = Math.max(2, w / 24 - 1);
-        if (s.precipProb >= 20) {
-          const ph = Math.min(h - 18, (s.precipProb / 100) * (h - 20));
-          tideCtx.fillStyle = 'rgba(56, 189, 248, 0.10)';
-          tideCtx.fillRect(x, h - ph, bw, ph);
-        }
-        if (s.precipMm >= 0.15) {
-          if (s.precipMm > maxRainDay) maxRainDay = s.precipMm;
-          const bh = Math.max(3, Math.min(h - 18, (s.precipMm / 8.0) * (h - 18)));
-          const isStorm = (s.wxCode >= 95) || s.wxIcon === '⛈' || s.precipMm >= 6.0;
-          tideCtx.fillStyle = isStorm ? 'rgba(216, 130, 255, 0.72)' : 'rgba(56, 189, 248, 0.56)';
-          tideCtx.fillRect(x, h - bh, bw, bh);
-        }
-        if (hr === 3 || hr === 9 || hr === 15 || hr === 21) {
-          tideCtx.font = '11.5px sans-serif';
-          tideCtx.textAlign = 'center';
-          tideCtx.fillText(s.wxIcon || '☀', x + bw * 0.5, 12.5);
-        }
-      }
-      if (maxRainDay >= 0.5) {
-        tideCtx.font = '700 9px sans-serif';
-        tideCtx.textAlign = 'right';
-        tideCtx.fillStyle = '#bae6fd';
-        tideCtx.fillText(`Peak ${maxRainDay.toFixed(1)}mm/h`, w - 4, 11);
-      }
-    }
-
-    // Malakal Tide Curve + High/Low Peaks
-    if (vals) {
-      const yOf = (v) => h - 6 - ((v + 0.1) / 2.2) * (h - 24);
-      tideCtx.beginPath(); tideCtx.moveTo(0, h);
-      for (let i = 0; i <= N; i++) tideCtx.lineTo((i / N) * w, yOf(vals[i]));
-      tideCtx.lineTo(w, h); tideCtx.closePath();
-      const grad = tideCtx.createLinearGradient(0, 14, 0, h);
-      grad.addColorStop(0, 'rgba(56, 189, 248, 0.36)'); grad.addColorStop(1, 'rgba(56, 189, 248, 0.04)');
-      tideCtx.fillStyle = grad; tideCtx.fill();
-
-      tideCtx.beginPath();
-      for (let i = 0; i <= N; i++) {
-        const x = (i / N) * w, y = yOf(vals[i]);
-        if (i === 0) tideCtx.moveTo(x, y); else tideCtx.lineTo(x, y);
-      }
-      tideCtx.strokeStyle = '#38bdf8'; tideCtx.lineWidth = 2; tideCtx.stroke();
-
-      tideCtx.font = '700 9px sans-serif'; tideCtx.textAlign = 'center';
-      for (let i = 1; i < N; i++) {
-        const isHi = vals[i] > vals[i - 1] && vals[i] >= vals[i + 1];
-        const isLo = vals[i] < vals[i - 1] && vals[i] <= vals[i + 1];
-        if (!isHi && !isLo) continue;
-        const x = Math.max(24, Math.min(w - 24, (i / N) * w)), y = yOf(vals[i]), mins = i * 15;
-        const hhmm = `${String(Math.floor(mins / 60)).padStart(2, '0')}:${String(mins % 60).padStart(2, '0')}`;
-        tideCtx.fillStyle = isHi ? '#fde047' : '#67e8f9';
-        tideCtx.fillText(`${vals[i].toFixed(1)}m ${hhmm}`, x, isHi ? Math.max(22, y - 4) : Math.min(h - 11, y + 9));
-      }
-    }
-
-    const cx = (selMin / 1440) * w;
-    tideCtx.strokeStyle = '#ffffff'; tideCtx.lineWidth = 2;
-    tideCtx.beginPath(); tideCtx.moveTo(cx, 0); tideCtx.lineTo(cx, h); tideCtx.stroke();
-  }
+  function drawTideChart() { uiRefresh(); }
 
   function updateGpsPill() {
     const pill = document.getElementById('gpsPill');
@@ -1802,161 +1655,7 @@
     }
   }
 
-  function updateTapCard() {
-    const card = document.getElementById('tapCard');
-    if (!tapPt) { card.classList.remove('show'); return; }
-    document.getElementById('driftCard').classList.remove('show');
-
-    const titleEl = document.getElementById('tapTitle');
-    const noteEl = document.getElementById('tapNote');
-    const editBtn = document.getElementById('btnTapEditPin');
-    const saveBtn = document.getElementById('btnTapSavePin');
-
-    if (tapPt.poi) {
-      const meta = CAT_META[tapPt.poi.cat] || CAT_META.custom;
-      titleEl.innerHTML = `<span style="color:${tapPt.poi.color || meta.color}">${meta.sym}</span> ${tapPt.poi.name} <span style="font-size:10.5px;color:#93b4c8;font-weight:600;">(${meta.label})</span>`;
-      titleEl.style.display = 'block';
-      if (tapPt.poi.note) { noteEl.textContent = tapPt.poi.note; noteEl.style.display = 'block'; }
-      else noteEl.style.display = 'none';
-      editBtn.style.display = tapPt.poi.isUser ? 'inline-block' : 'none';
-      saveBtn.textContent = tapPt.poi.isUser ? '+ Duplicate Pin' : '+ Save Custom Pin';
-    } else {
-      titleEl.style.display = 'none';
-      noteEl.style.display = 'none';
-      editBtn.style.display = 'none';
-      saveBtn.textContent = '+ Save Pin';
-    }
-
-    const navEl = document.getElementById('tapNav');
-    if (gpsPt) {
-      const dkm = window.PalauRouteEngine.haversineM(gpsPt.lat, gpsPt.lon, tapPt.lat, tapPt.lon) / 1000;
-      const brg = window.PalauRouteEngine.bearingDeg(gpsPt.lat, gpsPt.lon, tapPt.lat, tapPt.lon);
-      navEl.textContent = `From GPS: ${dkm.toFixed(2)} km · Bearing ${Math.round(brg)}° (${compassDir(brg)})`;
-      navEl.style.display = 'block';
-    } else {
-      navEl.style.display = 'none';
-    }
-
-    const s = sampleFlow(tapPt.mx, tapPt.my);
-    let eta = currentMalakalEtaMsl;
-    if (H) eta = sampleEtaMsl(tapPt.mx, tapPt.my, curWc, curWs);
-
-    if (s) {
-      const spdMs = Math.hypot(s[0], s[1]);
-      const kt = spdMs * KT_PER_MS;
-      const deg = ((Math.atan2(s[0], s[1]) * 180 / Math.PI) + 360) % 360;
-      document.getElementById('tapSpeed').textContent = kt < 0.04 ? 'Slack Tide' : `${kt.toFixed(2)} kt`;
-      document.getElementById('tapDir').textContent = kt < 0.04 ? '(< 0.04 kt)' : `→ ${Math.round(deg)}° ${compassDir(deg)}`;
-      document.getElementById('tapDepth').textContent = `Depth: ${Math.max(0, s[2] + eta).toFixed(1)} m`;
-      document.getElementById('tapTide').textContent = `Tide: ${(eta + H.mllwOffset).toFixed(2)}m MLLW`;
-    } else {
-      const elevM = WX.sampleElevAtMerc ? WX.sampleElevAtMerc(tapPt.mx, tapPt.my) : 0;
-      document.getElementById('tapSpeed').textContent = elevM >= 0.8 ? `Land · ${Math.round(elevM)} m` : (H ? 'Land / Dry Reef' : 'No Tide Pack');
-      document.getElementById('tapDir').textContent = elevM >= 0.8 ? 'USGS 10m DEM' : '';
-      document.getElementById('tapDepth').textContent = elevM >= 0.8 ? `Elev: ${elevM.toFixed(0)} m` : 'Depth: —';
-      document.getElementById('tapTide').textContent = H ? `Tide: ${(eta + H.mllwOffset).toFixed(2)}m MLLW` : 'Tide: —';
-    }
-    document.getElementById('tapCoord').textContent = `${tapPt.lat.toFixed(4)}°N, ${tapPt.lon.toFixed(4)}°E`;
-
-    // Localized Weather & Barrier-Reef Wave Readout
-    const wxBox = document.getElementById('tapWxBox');
-    const wx = WX.sampleAtMerc(tapPt.mx, tapPt.my, getSelectedUtcMs(), eta, s ? s[0] : 0, s ? s[1] : 0);
-    if (wx && wx.valid) {
-      const shelterTag = wx.microActive
-        ? (wx.windExp < 0.78
-            ? `<span style="color:#34d399;">(${Math.round(wx.windExp * 100)}% island lee · raw ${Math.round(wx.rawWindKt)}kt)</span>`
-            : wx.windExp > 1.04
-              ? `<span style="color:#fbbf24;">(${Math.round(wx.windExp * 100)}% funneled · raw ${Math.round(wx.rawWindKt)}kt)</span>`
-              : `<span style="color:#93b4c8;">(exposed)</span>`)
-        : '<span style="color:#93b4c8;">(offshore grid)</span>';
-
-      const reefTag = wx.microActive
-        ? `Swell ${wx.swellH.toFixed(2)}m (${Math.round(wx.swellTrans * 100)}% past reef) + Chop ${wx.chopH.toFixed(2)}m (${(wx.fetchM / 1000).toFixed(1)}km fetch)`
-        : `Swell ${wx.rawSwellH.toFixed(2)}m @ ${wx.swellT.toFixed(0)}s`;
-
-      const ripHtml = wx.ripRisk !== 'none'
-        ? ` <span class="ripBadge">⚠ ${wx.ripRisk.toUpperCase()} PASS RIP</span>` : '';
-
-      wxBox.innerHTML =
-        `<div><b>💨 Wind:</b> ${wx.windKt.toFixed(1)} kt (gusts ${Math.round(wx.gustKt)} kt) from ${Math.round(wx.windFromDeg)}° ${compassDir(wx.windFromDeg)} ${shelterTag}</div>` +
-        `<div><b>🌊 Waves:</b> ${wx.land ? 'Land' : `${wx.waveH.toFixed(2)} m · ${reefTag}`}${ripHtml}</div>` +
-        `<div><b>${wx.wxIcon} ${wx.wxDesc}:</b> Rain ${wx.precipMm.toFixed(1)} mm/h (${Math.round(wx.precipProb)}%) · ${wx.tempC.toFixed(1)}°C · ${Math.round(wx.pressureHpa)} hPa</div>`;
-      wxBox.style.display = 'block';
-    } else {
-      wxBox.style.display = 'none';
-    }
-
-    // 24h Sparkline (Current speed in tides mode, or local wind/wave in weather modes)
-    const rect = sparkCanvas.getBoundingClientRect();
-    const w = Math.max(120, Math.round(rect.width)), h = 44;
-    sparkCanvas.width = w * dpr; sparkCanvas.height = h * dpr;
-    sparkCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    sparkCtx.clearRect(0, 0, w, h);
-
-    const [Y, M, D] = selDateStr.split('-').map(Number);
-    const day0Utc = Date.UTC(Y, M - 1, D, 0, 0, 0) - PWT_OFFSET_MS;
-
-    if (wx && wx.valid) {
-      for (let hr = 0; hr < 24; hr++) {
-        const rS = WX.sampleAtMerc(tapPt.mx, tapPt.my, day0Utc + hr * 3600000, eta, 0, 0);
-        if (rS && rS.valid && rS.precipMm >= 0.15) {
-          const bh = Math.min(h - 6, (rS.precipMm / 8.0) * (h - 8));
-          sparkCtx.fillStyle = 'rgba(56, 189, 248, 0.34)';
-          sparkCtx.fillRect((hr / 24) * w, h - bh, Math.max(2, w / 24 - 1), bh);
-        }
-      }
-    }
-
-    if (activeMode !== 'tides' && wx && wx.valid) {
-      const vals = new Float32Array(25);
-      let maxV = activeMode === 'waves' ? 1.5 : 20;
-      for (let i = 0; i <= 24; i++) {
-        const ws = WX.sampleAtMerc(tapPt.mx, tapPt.my, day0Utc + i * 3600000, eta, 0, 0);
-        const v = !ws ? 0 : (activeMode === 'waves' ? ws.waveH : ws.windKt);
-        vals[i] = v;
-        if (v > maxV) maxV = v;
-      }
-      sparkCtx.beginPath();
-      for (let i = 0; i <= 24; i++) {
-        const x = (i / 24) * w, y = h - 4 - (vals[i] / maxV) * (h - 10);
-        if (i === 0) sparkCtx.moveTo(x, y); else sparkCtx.lineTo(x, y);
-      }
-      sparkCtx.strokeStyle = activeMode === 'waves' ? '#38bdf8' : '#facc15';
-      sparkCtx.lineWidth = 2; sparkCtx.stroke();
-      const cx = (selMin / 1440) * w;
-      sparkCtx.strokeStyle = '#ffffff'; sparkCtx.lineWidth = 1.5;
-      sparkCtx.beginPath(); sparkCtx.moveTo(cx, 0); sparkCtx.lineTo(cx, h); sparkCtx.stroke();
-      sparkCtx.fillStyle = '#93b4c8'; sparkCtx.font = '9.5px sans-serif'; sparkCtx.textAlign = 'left';
-      const lbl = activeMode === 'waves' ? `24h Wave (max ${maxV.toFixed(1)}m)` : `24h Local Wind (max ${Math.round(maxV)}kt)`;
-      sparkCtx.fillText(lbl, 4, 10);
-    } else if (H && s) {
-      const [x0, y0, x1, y1] = H.mercBounds;
-      const col = Math.max(0, Math.min(H.nx - 1, ((tapPt.mx - x0) / (x1 - x0) * H.nx) | 0));
-      const row = Math.max(0, Math.min(H.ny - 1, ((y1 - tapPt.my) / (y1 - y0) * H.ny) | 0));
-      const vals = new Float32Array(49);
-      const wc = new Float64Array(6), ws = new Float64Array(6);
-      let maxKt = 0.8;
-      for (let i = 0; i <= 48; i++) {
-        computeWeightsAtUtcMs(day0Utc + i * 1800000, wc, ws);
-        const [u, v] = sampleFlowAtUtc(col, row, wc, ws);
-        vals[i] = Math.hypot(u, v) * KT_PER_MS;
-        if (vals[i] > maxKt) maxKt = vals[i];
-      }
-      sparkCtx.beginPath();
-      for (let i = 0; i <= 48; i++) {
-        const x = (i / 48) * w, y = h - 4 - (vals[i] / maxKt) * (h - 10);
-        if (i === 0) sparkCtx.moveTo(x, y); else sparkCtx.lineTo(x, y);
-      }
-      sparkCtx.strokeStyle = '#34d399'; sparkCtx.lineWidth = 2; sparkCtx.stroke();
-      const cx = (selMin / 1440) * w;
-      sparkCtx.strokeStyle = '#ffffff'; sparkCtx.lineWidth = 1.5;
-      sparkCtx.beginPath(); sparkCtx.moveTo(cx, 0); sparkCtx.lineTo(cx, h); sparkCtx.stroke();
-      sparkCtx.fillStyle = '#93b4c8'; sparkCtx.font = '9.5px sans-serif'; sparkCtx.textAlign = 'left';
-      sparkCtx.fillText(`24h Current (peak ${maxKt.toFixed(2)} kt)`, 4, 10);
-    }
-
-    card.classList.add('show');
-  }
+  function updateTapCard() { uiRefresh(); }
 
   // --- Route Planner & Drift Inspector ---
   function recomputeRoute(preserveHazard = false) {
@@ -2225,7 +1924,9 @@
       x0 = bx0 - padX; y0 = by0 - padY; x1 = bx1 + padX; y1 = by1 + padY;
       maxMpp = Math.max(260, Math.max(bx1 - bx0, by1 - by0) / Math.max(240, Math.min(cssW, cssH)) * 1.45);
     } else {
-      [x0, y0] = lonLatToMerc(133.8, 6.7); [x1, y1] = lonLatToMerc(134.9, 8.45);
+      const bb = RG.cur().bbox;
+      [x0, y0] = lonLatToMerc(bb[0], bb[1]); [x1, y1] = lonLatToMerc(bb[2], bb[3]);
+      maxMpp = 2000;
     }
     view.mpp = Math.max(0.35, Math.min(maxMpp, view.mpp));
     view.cx = Math.max(x0, Math.min(x1, view.cx));
@@ -2322,7 +2023,7 @@
       const midX = (pts[0].x + pts[1].x) * 0.5;
       const midY = (pts[0].y + pts[1].y) * 0.5;
       if (dist > 8 && pinch) {
-        view.mpp = Math.max(0.35, Math.min(260, pinch.startMpp * (pinch.startDist / dist)));
+        view.mpp = Math.max(0.35, Math.min(2000, pinch.startMpp * (pinch.startDist / dist)));
         view.cx = pinch.anchorMx - (midX - cssW * 0.5) * view.mpp;
         view.cy = pinch.anchorMy + (midY - cssH * 0.5) * view.mpp;
         clampView();
@@ -2400,7 +2101,7 @@
     const [mxBefore, myBefore] = screenToMerc(pos.x, pos.y);
     const dy = Math.max(-120, Math.min(120, e.deltaY));
     const scale = Math.exp(dy * (e.ctrlKey ? 0.01 : 0.0022));
-    view.mpp = Math.max(0.35, Math.min(260, view.mpp * scale));
+    view.mpp = Math.max(0.35, Math.min(2000, view.mpp * scale));
     view.cx = mxBefore - (pos.x - cssW * 0.5) * view.mpp;
     view.cy = myBefore + (pos.y - cssH * 0.5) * view.mpp;
     clampView();
@@ -2417,7 +2118,7 @@
       clampView(); renderStaticLayers();
       return;
     }
-    const p = PRESETS[key] || PRESETS.full;
+    const P = RG.cur().presets, p = P[key] || P.full;
     const [mx, my] = lonLatToMerc(p.lon, p.lat);
     view.cx = mx; view.cy = my;
     view.mpp = (p.spanKm * 1000) / Math.max(300, Math.min(cssW, cssH));
@@ -2488,7 +2189,7 @@
     const terrainTxt = WX.hasDem && WX.hasDem() ? '10m USGS DEM + Reef Grid: Ready' : (WX.hasTerrain() ? '150m Terrain & Reef Grid: Ready' : 'Load .ppack core for island/reef physics');
     banner.innerHTML =
       `<b>${meta.source}</b><br>` +
-      `Covers: <b>${fmtPwtDateTime(meta.startUtcMs)}</b> → <b>${fmtPwtDateTime(meta.endUtcMs)} PWT</b> (${meta.hours}h)<br>` +
+      `Covers: <b>${fmtPwtDateTime(meta.startUtcMs)}</b> → <b>${fmtPwtDateTime(meta.endUtcMs)} ${RG.abbr()}</b> (${meta.hours}h)<br>` +
       `<span style="color:#34d399;">Cached ${ageHr < 1 ? 'just now' : `${ageHr.toFixed(1)}h ago`} · ${terrainTxt}</span>`;
 
     const days = WX.getDailySummaries();
@@ -2632,7 +2333,7 @@
       if (gpsFollow) { view.cx = mx; view.cy = my; clampView(); renderStaticLayers(); }
       else drawUIOverlay();
       updateGpsPill();
-      if (tapPt) updateTapCard();
+      uiOnGps();
     }, (err) => {
       alert(`GPS error: ${err.message}`);
     }, { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 });
@@ -2704,8 +2405,8 @@
   }
 
   function shiftByMs(deltaMs) {
-    const minUtc = Date.UTC(2026, 0, 1) - PWT_OFFSET_MS;
-    const maxUtc = Date.UTC(2030, 11, 31, 23, 45) - PWT_OFFSET_MS;
+    const minUtc = RG.toUtc(Date.UTC(2026, 0, 1));
+    const maxUtc = RG.toUtc(Date.UTC(2030, 11, 31, 23, 45));
     const nextUtc = Math.max(minUtc, Math.min(maxUtc, getSelectedUtcMs() + deltaMs));
     setMapClockFromUtcMs(nextUtc);
     onTimeChanged(true);
@@ -3157,6 +2858,447 @@
     e.target.value = '';
   });
 
+  // ===== v15 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
+  const $ = (id) => document.getElementById(id);
+  const sheet = $('hudBottom');
+  let uiRaf = 0, uiTab = 'now', series = null, chartCssW = 0, chartCssH = 0;
+  const stash = {};
+
+  function uiRefresh() { if (!uiRaf) uiRaf = requestAnimationFrame(() => { uiRaf = 0; uiRender(); }); }
+
+  function anchor() {
+    if (tapPt) return { mx: tapPt.mx, my: tapPt.my, lat: tapPt.lat, lon: tapPt.lon, label: tapPt.poi ? tapPt.poi.name : 'Selected spot' };
+    const a = gpsPt && inRegion(gpsPt) ? { ...gpsPt, label: 'My location' } : RG.cur().anchor;
+    const [mx, my] = lonLatToMerc(a.lon, a.lat);
+    return { mx, my, lat: a.lat, lon: a.lon, label: a.label };
+  }
+  function inRegion(p) { const [w, s, e, n] = RG.cur().bbox; return p.lon >= w && p.lon <= e && p.lat >= s && p.lat <= n; }
+
+  const hm = (utc) => { const d = new Date(utc + RG.off(utc)); return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`; };
+  function dayStart(utc) { const d = new Date(utc + RG.off(utc)); return RG.toUtc(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate())); }
+
+  // Sunrise / sunset (NOAA approximation, good to a few minutes)
+  function sunTimes(day0, lat, lon) {
+    const rad = Math.PI / 180, noon = day0 + 43200000;
+    const n = noon / 86400000 + 2440587.5 - 2451545.0;
+    const g = (357.529 + 0.98560028 * n) * rad;
+    const q = 280.459 + 0.98564736 * n;
+    const L = (q + 1.915 * Math.sin(g) + 0.020 * Math.sin(2 * g)) * rad;
+    const eps = 23.439 * rad;
+    const dec = Math.asin(Math.sin(eps) * Math.sin(L));
+    const ra = Math.atan2(Math.cos(eps) * Math.sin(L), Math.cos(L)) / rad;
+    const eqMin = ((((q - ra) % 360) + 540) % 360 - 180) * 4;
+    const cosH = (Math.sin(-0.833 * rad) - Math.sin(lat * rad) * Math.sin(dec)) / (Math.cos(lat * rad) * Math.cos(dec));
+    const half = Math.acos(Math.max(-1, Math.min(1, cosH))) / rad / 15 * 3600000;
+    const d = new Date(noon + RG.off(noon));
+    const solarNoon = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 12) - (lon / 15) * 3600000 - eqMin * 60000;
+    return [solarNoon - half, solarNoon + half];
+  }
+
+  // 0 good, 1 caution, 2 poor, null = no forecast (never shown as good)
+  function rate(p) {
+    if (!p.wx) return null;
+    const w = p.wx;
+    if (w.windKt >= 18 || w.gustKt >= 25 || w.waveH >= 1.0 || p.kt >= 1.4 || w.wxCode >= 95 || w.ripRisk === 'standing') return 2;
+    if (w.windKt >= 12 || w.gustKt >= 18 || w.waveH >= 0.5 || p.kt >= 0.8 || w.ripRisk === 'steep') return 1;
+    return 0;
+  }
+
+  // One day of conditions at the chosen point, cached so scrubbing stays smooth
+  function buildSeries() {
+    const a = anchor(), day0 = dayStart(getSelectedUtcMs()), meta = WX.getPackMeta();
+    if (H) prefetchTileAtMerc(a.mx, a.my);
+    let tileReady = false;
+    if (pagedCore) {
+      const [x0, y0, x1, y1] = H.mercBounds, ts = pagedCore.tileSize;
+      const col = ((a.mx - x0) / (x1 - x0) * H.nx) | 0, row = ((y1 - a.my) / (y1 - y0) * H.ny) | 0;
+      tileReady = pagedCore.cache.has(((row / ts) | 0) * pagedCore.tilesX + ((col / ts) | 0));
+    }
+    const key = [RG.cur().id, Math.round(a.mx / 50), Math.round(a.my / 50), day0, meta ? meta.fetchedAtUtcMs : 0, coreLoadGen, tileReady, WX.isMicroEnabled()].join('|');
+    if (series && series.key === key) return series;
+    const pts = [], wc = new Float64Array(6), ws = new Float64Array(6);
+    const inModel = !!H && a.mx >= H.mercBounds[0] && a.mx <= H.mercBounds[2] && a.my >= H.mercBounds[1] && a.my <= H.mercBounds[3];
+    for (let i = 0; i <= 48; i++) {
+      const utc = day0 + i * 1800000;
+      let eta = 0, tide = null, u = 0, v = 0, kt = null, depth = null;
+      if (inModel) {
+        computeWeightsAtUtcMs(utc, wc, ws);
+        eta = sampleEtaMsl(a.mx, a.my, wc, ws);
+        tide = eta + (H.mllwOffset || 0);
+        const fl = sampleFlowMercAtWeights(a.mx, a.my, wc, ws);
+        if (fl) { u = fl[0]; v = fl[1]; kt = Math.hypot(u, v) * KT_PER_MS; depth = Math.max(0, fl[2] + eta); }
+      }
+      const s = WX.isUtcCovered(utc) ? WX.sampleAtMerc(a.mx, a.my, utc, eta, u, v) : null;
+      pts.push({ utc, tide, u, v, kt: kt === null ? null : kt, depth, wx: s && s.valid ? s : null });
+    }
+    series = { key, a, day0, pts, sun: sunTimes(day0, a.lat, a.lon) };
+    return series;
+  }
+
+  function arrow(ctx, x, y, toDeg, len) {
+    const r = (toDeg - 90) * Math.PI / 180, dx = Math.cos(r), dy = Math.sin(r);
+    ctx.beginPath();
+    ctx.moveTo(x + dx * len, y + dy * len);
+    ctx.lineTo(x - dx * len + dy * len * 0.7, y - dy * len - dx * len * 0.7);
+    ctx.lineTo(x - dx * len - dy * len * 0.7, y - dy * len + dx * len * 0.7);
+    ctx.closePath(); ctx.fill();
+  }
+
+  function drawChart(sr) {
+    const cv = $('chart'), full = sheet.dataset.snap === 'full';
+    const tracks = full
+      ? [['tide', 74], ['cur', 62], ['wind', 70], ['wave', 56], ['rain', 40]]
+      : [['tide', 70]];
+    const h = 8 + tracks.reduce((s, t) => s + t[1], 0) + 14;
+    const w = Math.max(240, Math.round(cv.parentNode.clientWidth));
+    if (w !== chartCssW || h !== chartCssH) { cv.width = w * dpr; cv.height = h * dpr; cv.style.height = h + 'px'; chartCssW = w; chartCssH = h; }
+    const c = cv.getContext('2d');
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, w, h);
+    const span = 86400000, X = (utc) => (utc - sr.day0) / span * w;
+    c.fillStyle = 'rgba(0,0,0,.35)';
+    c.fillRect(0, 0, Math.max(0, X(sr.sun[0])), h - 14);
+    c.fillRect(X(sr.sun[1]), 0, w - X(sr.sun[1]), h - 14);
+    // Paddle rating strip
+    const cols = ['#34d399', '#fbbf24', '#f87171'];
+    sr.pts.forEach((p) => { const r = rate(p); c.fillStyle = r === null ? 'rgba(148,163,184,.25)' : cols[r]; c.fillRect(X(p.utc), 0, w / 48 + 0.5, 5); });
+    let y = 8;
+    for (const [name, th] of tracks) {
+      const val = (p) => name === 'tide' ? p.tide : name === 'cur' ? p.kt : !p.wx ? null : name === 'wind' ? p.wx.windKt : name === 'wave' ? p.wx.waveH : p.wx.precipMm;
+      const vals = sr.pts.map(val), have = vals.filter((v) => v !== null);
+      const base = y + th - 4, top = y + 14;
+      let lo = 0, hi = name === 'cur' ? 1 : name === 'wind' ? 20 : name === 'wave' ? 1 : name === 'rain' ? 4 : 1;
+      if (name === 'tide' && have.length) { lo = Math.min(...have); hi = Math.max(...have); if (hi - lo < 0.4) hi = lo + 0.4; }
+      else if (have.length) hi = Math.max(hi, ...have, ...(name === 'wind' ? sr.pts.map((p) => (p.wx ? p.wx.gustKt : 0)) : []));
+      const Y = (v) => base - (v - lo) / (hi - lo) * (base - top);
+      const color = { tide: '#38bdf8', cur: '#34d399', wind: '#facc15', wave: '#a78bfa', rain: '#60a5fa' }[name];
+      c.strokeStyle = 'rgba(148,200,230,.14)'; c.lineWidth = 1;
+      c.beginPath(); c.moveTo(0, y + 0.5); c.lineTo(w, y + 0.5); c.stroke();
+      const line = (get, dash) => {
+        c.beginPath(); let pen = false;
+        sr.pts.forEach((p) => { const v = get(p); if (v === null) { pen = false; return; } if (pen) c.lineTo(X(p.utc), Y(v)); else c.moveTo(X(p.utc), Y(v)); pen = true; });
+        c.setLineDash(dash || []); c.stroke(); c.setLineDash([]);
+      };
+      if (name === 'rain') {
+        c.fillStyle = color;
+        sr.pts.forEach((p) => { const v = val(p); if (v > 0.05) c.fillRect(X(p.utc), Y(v), w / 48 - 1, base - Y(v)); });
+      } else {
+        c.strokeStyle = color; c.lineWidth = 2; line(val);
+        if (name === 'wind') { c.lineWidth = 1; line((p) => (p.wx ? p.wx.gustKt : null), [3, 3]); }
+      }
+      if (name === 'cur' || name === 'wind') {
+        c.fillStyle = 'rgba(238,246,251,.85)';
+        for (let i = 3; i < 48; i += 6) {
+          const p = sr.pts[i];
+          if (name === 'cur' && p.kt !== null && p.kt > 0.05) arrow(c, X(p.utc), y + 20, Math.atan2(p.u, p.v) * 180 / Math.PI, 4);
+          if (name === 'wind' && p.wx) arrow(c, X(p.utc), y + 20, p.wx.windToDeg, 4);
+        }
+      }
+      // High / low water labels
+      if (name === 'tide') {
+        c.font = '700 10px sans-serif'; c.textAlign = 'center';
+        for (let i = 1; i < 48; i++) {
+          const a = vals[i - 1], v = vals[i], b = vals[i + 1];
+          if (v === null || a === null || b === null) continue;
+          const isHi = v > a && v >= b, isLo = v < a && v <= b;
+          if (!isHi && !isLo) continue;
+          c.fillStyle = isHi ? '#fde047' : '#67e8f9';
+          c.fillText(`${v.toFixed(1)} ${hm(sr.pts[i].utc)}`, Math.max(28, Math.min(w - 28, X(sr.pts[i].utc))), isHi ? Math.max(y + 12, Y(v) - 4) : Math.min(base + 2, Y(v) + 11));
+        }
+      }
+      c.font = '700 9px sans-serif'; c.textAlign = 'left'; c.fillStyle = 'rgba(147,180,200,.95)';
+      const unit = { tide: `TIDE m`, cur: 'CURRENT kt', wind: 'WIND / GUST kt', wave: 'WAVES m', rain: 'RAIN mm/h' }[name];
+      const none = !have.length ? (name === 'tide' || name === 'cur' ? ' · no model here' : ' · no forecast') : (name === 'tide' ? '' : ` · max ${Math.max(...have).toFixed(name === 'wind' ? 0 : 1)}`);
+      c.fillText(unit + none, 4, y + 10);
+      y += th;
+    }
+    c.fillStyle = '#93b4c8'; c.font = '9.5px sans-serif'; c.textAlign = 'center';
+    for (const hr of [3, 6, 9, 12, 15, 18, 21]) c.fillText(String(hr).padStart(2, '0'), w * hr / 24, h - 3);
+    const x = Math.max(1, Math.min(w - 1, X(getSelectedUtcMs())));
+    c.strokeStyle = '#fff'; c.lineWidth = 2; c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h - 12); c.stroke();
+  }
+
+  function renderDays() {
+    const today = dayStart(Date.now()), sel = dayStart(getSelectedUtcMs());
+    let html = '', found = false;
+    for (let i = 0; i < 7; i++) {
+      const t = dayStart(today + i * 86400000 + 43200000), d = new Date(t + RG.off(t));
+      found = found || t === sel;
+      html += `<button data-day="${t}" class="${t === sel ? 'on' : ''}">${i === 0 ? 'Today' : `${WK_DAYS[d.getUTCDay()]} ${d.getUTCDate()}`}</button>`;
+    }
+    if (!found) { const d = new Date(sel + RG.off(sel)); html += `<button data-day="${sel}" class="on">${d.getUTCDate()} ${WK_MONTHS[d.getUTCMonth()]}</button>`; }
+    const el = $('dayChips');
+    if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+  }
+
+  // Longest daylight stretch rated good or caution
+  function bestWindow(sr) {
+    for (const max of [0, 1]) {
+      let best = null, start = null;
+      sr.pts.forEach((p, i) => {
+        const r = rate(p), ok = r !== null && r <= max && p.utc >= sr.sun[0] && p.utc <= sr.sun[1] && p.utc >= Date.now() - 1800000;
+        if (ok && start === null) start = i;
+        if (start !== null && (!ok || i === sr.pts.length - 1)) {
+          const end = ok ? i : i - 1;
+          if (end - start >= 2 && (!best || end - start > best[1] - best[0])) best = [start, end];
+          start = null;
+        }
+      });
+      if (best) return `${max ? 'Caution' : 'Good'} ${hm(sr.pts[best[0]].utc)}–${hm(sr.pts[best[1]].utc)}`;
+    }
+    return sr.pts.some((p) => p.wx) ? 'None left in daylight' : 'Needs weather';
+  }
+
+  function uiRender() {
+    const reg = RG.cur();
+    document.documentElement.dataset.region = reg.id;
+    document.querySelectorAll('#regionSeg button').forEach((b) => b.classList.toggle('on', b.dataset.region === reg.id));
+    const meta = WX.getPackMeta(), pill = $('wxPill'), utc = getSelectedUtcMs();
+    const ageH = meta ? Math.round((Date.now() - meta.fetchedAtUtcMs) / 3600000) : 0;
+    const fresh = meta && WX.isUtcCovered(utc) && ageH < 12;
+    pill.className = meta ? (fresh ? 'live' : 'stale') : '';
+    pill.innerHTML = `Weather<br>${!meta ? 'tap to get' : !WX.isUtcCovered(utc) ? 'out of range' : ageH < 1 ? 'just now' : ageH + ' h old'}`;
+    $('fabGps').classList.toggle('on', gpsWatchId != null);
+    if (uiTab === 'paddle') renderPaddle();
+    if (uiTab !== 'now') return;
+
+    const sr = buildSeries(), a = sr.a;
+    const i = Math.max(0, Math.min(48, Math.round((utc - sr.day0) / 1800000)));
+    const p = sr.pts[i], next = sr.pts[Math.min(48, i + 1)], prev = sr.pts[Math.max(0, i - 1)];
+    const d = new Date(utc + RG.off(utc));
+    $('placeName').textContent = a.label;
+    $('placeSub').textContent = !H ? `No ${reg.name} pack loaded · More → Offline packs` : `${WK_DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${WK_MONTHS[d.getUTCMonth()]} ${hm(utc)} ${reg.abbr}${tapPt ? '' : ' · tap map to choose'}`;
+    const set = (id, v) => { $(id).textContent = v; };
+    const rising = i < 48 ? next.tide > p.tide : p.tide > prev.tide;
+    set('tTide', p.tide === null ? '—' : `${p.tide.toFixed(1)}${rising ? '↑' : '↓'}`);
+    set('tTideSub', p.tide === null ? 'no model' : `m ${H.mllwOffset ? reg.datum : 'vs MSL'}`);
+    set('tCur', p.kt === null ? '—' : p.kt.toFixed(1));
+    set('tCurSub', p.kt === null ? (p.tide === null ? 'no model' : 'land/dry') : `kt to ${compassDir(Math.atan2(p.u, p.v) * 180 / Math.PI)}`);
+    set('tWind', p.wx ? String(Math.round(p.wx.windKt)) : '—');
+    set('tWindSub', p.wx ? `${compassDir(p.wx.windFromDeg)} · g${Math.round(p.wx.gustKt)}` : 'no forecast');
+    set('tWave', p.wx && !p.wx.land ? p.wx.waveH.toFixed(1) : '—');
+    set('tWaveSub', p.wx ? (p.wx.land ? 'on land' : `m · swell ${p.wx.swellT.toFixed(0)}s`) : 'no forecast');
+    renderDays();
+    drawChart(sr);
+    if (sheet.dataset.snap !== 'full') return;
+    const cell = (k, v) => `<div><i>${k}</i>${v}</div>`;
+    let nav = 'Turn on GPS';
+    if (gpsPt) {
+      const m = window.PalauRouteEngine.haversineM(gpsPt.lat, gpsPt.lon, a.lat, a.lon);
+      nav = `${(m / 1000).toFixed(2)} km @ ${Math.round(window.PalauRouteEngine.bearingDeg(gpsPt.lat, gpsPt.lon, a.lat, a.lon))}°`;
+    }
+    $('infoList').innerHTML =
+      cell('Best paddle window', bestWindow(sr)) +
+      cell('Daylight', `${hm(sr.sun[0])} – ${hm(sr.sun[1])}`) +
+      cell('Sky', p.wx ? `${p.wx.wxIcon} ${p.wx.wxDesc}, ${p.wx.tempC.toFixed(0)}°C` : '—') +
+      cell('Rain / pressure', p.wx ? `${Math.round(p.wx.precipProb)}% · ${Math.round(p.wx.pressureHpa)} hPa` : '—') +
+      cell('Depth now', p.depth === null ? '—' : `${p.depth.toFixed(1)} m`) +
+      cell('From me', nav) +
+      cell('Position', `${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}`) +
+      cell('Rating strip', 'Green / amber / red guide only');
+  }
+
+  // --- Sheet, tabs and scrubbing ---
+  function setSnap(s) {
+    sheet.dataset.snap = s;
+    document.body.classList.toggle('sheetFull', s === 'full');
+    requestAnimationFrame(() => {
+      // keep the selected pin visible above the sheet
+      if (tapPt && s !== 'full') {
+        const sy = mercToScreen(tapPt.mx, tapPt.my)[1], lim = sheet.getBoundingClientRect().top - 40;
+        if (sy > lim) { view.cy -= (sy - lim) * view.mpp; clampView(); renderStaticLayers(); }
+      }
+      uiRefresh();
+    });
+  }
+  let grabY = null;
+  $('grab').addEventListener('pointerdown', (e) => { grabY = e.clientY; e.target.setPointerCapture(e.pointerId); });
+  $('grab').addEventListener('pointerup', (e) => {
+    if (grabY === null) return;
+    const dy = e.clientY - grabY, order = ['mini', 'half', 'full'];
+    let i = order.indexOf(sheet.dataset.snap);
+    if (Math.abs(dy) < 12) i = (i + 1) % 3; else i = Math.max(0, Math.min(2, i + (dy < 0 ? 1 : -1)));
+    grabY = null; setSnap(order[i]);
+  });
+
+  function setTab(t) {
+    uiTab = t;
+    document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
+    document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.id === `pane-${t}`));
+    if (routeMode !== (t === 'route')) toggleRoutePanel(t === 'route');
+    if (sheet.dataset.snap === 'mini') setSnap('half'); else uiRefresh();
+  }
+  document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
+
+  attachCanvasScrub($('chart'), (f) => {
+    const day0 = dayStart(getSelectedUtcMs());
+    setMapClockFromUtcMs(Math.min(day0 + 85500000, day0 + Math.round(f * 96) * 900000));
+    onTimeChanged(true);
+  });
+  $('dayChips').addEventListener('click', (e) => {
+    const t = Number(e.target.dataset.day);
+    if (!t) return;
+    const u = getSelectedUtcMs();
+    setMapClockFromUtcMs(t + (u - dayStart(u)));
+    onTimeChanged(true);
+  });
+  $('uiNow').addEventListener('click', jumpToNow);
+  $('uiPlay').addEventListener('click', () => { $('btnPlay').click(); $('uiPlay').textContent = playing ? '⏸' : '▶'; });
+  $('uiDate').addEventListener('click', () => {
+    const el = $('datePicker');
+    $('moreInfo').appendChild(el);
+    el.style.cssText = 'width:100%';
+    try { el.showPicker(); } catch (_) { el.focus(); }
+  });
+  function pinAsTap() {
+    if (!tapPt) { const a = anchor(); tapPt = { mx: a.mx, my: a.my, lat: a.lat, lon: a.lon, poi: null }; drawUIOverlay(); }
+  }
+  $('uiSavePin').addEventListener('click', () => { pinAsTap(); $('btnTapSavePin').click(); });
+  $('uiAddRoute').addEventListener('click', () => { pinAsTap(); const pt = tapPt; setTab('route'); routePoints.push({ lat: pt.lat, lon: pt.lon, name: pt.poi ? pt.poi.name : '' }); recomputeRoute(false); });
+
+  // --- Move existing controls into the new layout ---
+  $('pane-route').append($('routePanel'), $('driftCard'));
+  $('layerPanel').append($('modeBar'), $('btnSquall'), $('layerSelect'), $('presetSelect'), $('btnFlow'), $('btnHeat'));
+  $('fabLayers').addEventListener('click', () => $('layerPanel').classList.toggle('show'));
+  $('mapWrap').addEventListener('pointerdown', () => $('layerPanel').classList.remove('show'));
+  $('presetSelect').addEventListener('change', () => $('layerPanel').classList.remove('show'));
+  $('mPacks').addEventListener('click', () => $('btnPacks').click());
+  $('mPins').addEventListener('click', () => $('btnPins').click());
+  $('mWx').addEventListener('click', () => $('btnWx').click());
+  $('wxPill').addEventListener('click', () => $('btnWx').click());
+  $('mUpdate').addEventListener('click', async () => {
+    const b = $('mUpdate');
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      await reg.update();
+      b.textContent = reg.installing || reg.waiting ? 'Updating, reopening…' : 'Up to date';
+      if (reg.installing || reg.waiting) setTimeout(() => location.reload(), 3000);
+    } catch (_) { b.textContent = 'Offline or unavailable'; }
+  });
+
+  // --- Region switching ---
+  function fillPresets() {
+    $('presetSelect').innerHTML = Object.entries(RG.cur().presets).map(([k, p]) => `<option value="${k}">${p.name}</option>`).join('');
+    $('btnDemoWx').style.display = RG.cur().id === 'palau' ? '' : 'none';
+  }
+  function applyRegion(id) {
+    const old = RG.cur().id;
+    if (old === id) return false;
+    stash[old] = routePoints;
+    RG.set(id); WX.setRegion();
+    routePoints = stash[id] || []; routeAnalysis = null; selectedHazardIdx = -1; routeStartUtcMs = null;
+    tapPt = null; series = null; weekCache = null; weekStartUtcMs = null; gpsFollow = false;
+    fillPresets();
+    return true;
+  }
+  async function switchRegion(id) {
+    if (!applyRegion(id)) return;
+    H = null; depthU8 = null; uvQ = null; etaPlanes = null; pagedCore = null; reefImg = null; activeCoreFilename = null; heatBounds = null; squallBounds = null;
+    activeLayerId = 'reef'; $('layerSelect').value = 'reef';
+    jumpToNow();
+    const rec = [...loadedPacks.values()].find((x) => x.kind === 'core' && x.file && RG.ofName(`${x.filename} ${x.name}`) === id);
+    if (rec) {
+      try { await loadCorePPack(rec.file, rec.pinned, true); } catch (err) { alert(`Could not load pack: ${err.message}`); }
+    } else jumpPreset('full');
+    updateActiveHarmonicWeights();
+    if (routePoints.length) recomputeRoute(false);
+    renderStaticLayers(); uiRefresh();
+  }
+  document.querySelectorAll('#regionSeg button').forEach((b) => b.addEventListener('click', () => switchRegion(b.dataset.region)));
+  fillPresets();
+
+  // --- Paddle mode ---
+  const readJson = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (_) { return d; } };
+  let track = readJson('paddle_track_v1', { on: false, pts: [], distM: 0, t0: 0 });
+  let wpIdx = 1, wpSig = '', wakeLock = null, wantAwake = false;
+  const saveTrack = () => { try { localStorage.setItem('paddle_track_v1', JSON.stringify(track)); } catch (_) {} };
+
+  function uiOnGps() {
+    if (track.on && gpsPt && gpsPt.acc < 40) {
+      const last = track.pts[track.pts.length - 1];
+      const m = last ? window.PalauRouteEngine.haversineM(last[0], last[1], gpsPt.lat, gpsPt.lon) : 0;
+      if (!last || m >= 8) { track.pts.push([+gpsPt.lat.toFixed(6), +gpsPt.lon.toFixed(6), Date.now()]); track.distM += m; saveTrack(); }
+    }
+    uiRefresh();
+  }
+  function renderPaddle() {
+    const E = window.PalauRouteEngine, now = Date.now();
+    const sogMs = gpsPt ? gpsPt.sogKt / KT_PER_MS : 0;
+    $('pSog').textContent = gpsPt ? (sogMs * 3.6).toFixed(1) : '—';
+    $('pCog').textContent = gpsPt && Number.isFinite(gpsPt.cogDeg) && gpsPt.sogKt > 0.3 ? `${Math.round(gpsPt.cogDeg)}°` : '—';
+    $('pDist').textContent = (track.distM / 1000).toFixed(2);
+    $('pRec').textContent = track.on ? '■ Stop paddle' : '● Start paddle';
+    $('pRec').className = `btn ${track.on ? 'bad' : 'good'}`;
+    $('pAwake').classList.toggle('active', wantAwake);
+    const cell = (k, v) => `<div><i>${k}</i>${v}</div>`;
+    let html = '';
+    const sig = `${RG.cur().id}:${routePoints.length}:${routePoints.length ? routePoints[0].lat : ''}`;
+    if (sig !== wpSig) { wpSig = sig; wpIdx = routePoints.length > 1 ? 1 : 0; }
+    if (gpsPt && routePoints.length) {
+      let t = routePoints[wpIdx] || routePoints[routePoints.length - 1];
+      let m = E.haversineM(gpsPt.lat, gpsPt.lon, t.lat, t.lon);
+      if (m < 40 && wpIdx < routePoints.length - 1) { wpIdx++; t = routePoints[wpIdx]; m = E.haversineM(gpsPt.lat, gpsPt.lon, t.lat, t.lon); }
+      let rest = m;
+      for (let i = wpIdx; i < routePoints.length - 1; i++) rest += E.haversineM(routePoints[i].lat, routePoints[i].lon, routePoints[i + 1].lat, routePoints[i + 1].lon);
+      const speed = sogMs > 0.5 ? sogMs : routeSpeedKmh / 3.6;
+      html += cell(`Waypoint ${wpIdx + 1}/${routePoints.length}`, `<b>${Math.round(E.bearingDeg(gpsPt.lat, gpsPt.lon, t.lat, t.lon))}°</b> · ${m < 1000 ? Math.round(m) + ' m' : (m / 1000).toFixed(2) + ' km'}`);
+      html += cell('Route left / ETA', `${(rest / 1000).toFixed(2)} km · ${hm(now + rest / speed * 1000)}`);
+    } else {
+      html += cell('Waypoint', routePoints.length ? 'Waiting for GPS' : 'Add one in Route tab') + cell('ETA', '—');
+    }
+    if (gpsPt) {
+      let u = 0, v = 0, eta = 0, cur = '—';
+      if (H) {
+        const wc = new Float64Array(6), ws = new Float64Array(6);
+        computeWeightsAtUtcMs(now, wc, ws);
+        const fl = sampleFlowMercAtWeights(gpsPt.mx, gpsPt.my, wc, ws);
+        if (fl) { u = fl[0]; v = fl[1]; eta = sampleEtaMsl(gpsPt.mx, gpsPt.my, wc, ws); cur = `${(Math.hypot(u, v) * KT_PER_MS).toFixed(1)} kt to ${compassDir(Math.atan2(u, v) * 180 / Math.PI)}`; }
+      }
+      const s = WX.isUtcCovered(now) ? WX.sampleAtMerc(gpsPt.mx, gpsPt.my, now, eta, u, v) : null;
+      html += cell('Current here now', cur);
+      html += cell('Wind / waves now', s && s.valid ? `${Math.round(s.windKt)} kt ${compassDir(s.windFromDeg)} · ${s.waveH.toFixed(1)} m` : 'No forecast');
+    }
+    const at = gpsPt || anchor(), sun = sunTimes(dayStart(now), at.lat, at.lon), left = (sun[1] - now) / 60000;
+    html += cell('Sunset', `${hm(sun[1])}${left > 0 ? ` · ${Math.floor(left / 60)}h ${Math.floor(left % 60)}m` : ' · dark'}`);
+    html += cell('Time out', track.on ? fmtDur((now - track.t0) / 1000) : '—');
+    $('pList').innerHTML = html;
+  }
+  const startGps = () => { if (gpsWatchId == null) $('btnGps').click(); };
+  async function setAwake(on) {
+    wantAwake = on;
+    try {
+      if (on) wakeLock = await navigator.wakeLock.request('screen');
+      else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } catch (_) { wantAwake = false; alert('This phone would not keep the screen on. Set Auto-Lock to Never while paddling.'); }
+    uiRefresh();
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && wantAwake) setAwake(true); });
+  $('pAwake').addEventListener('click', () => setAwake(!wantAwake));
+  $('pRec').addEventListener('click', () => {
+    if (track.on) { track.on = false; saveTrack(); setAwake(false); return; }
+    if (track.pts.length && !confirm('Start a new paddle? The last track will be cleared (export it first to keep it).')) return;
+    track = { on: true, pts: [], distM: 0, t0: Date.now() };
+    saveTrack(); startGps(); setAwake(true); uiRefresh();
+  });
+  $('pMark').addEventListener('click', () => {
+    if (!gpsPt) { startGps(); alert('Waiting for a GPS fix, then tap Mark spot again.'); return; }
+    userPins.push({ id: `pin_${Date.now()}`, name: `Mark ${hm(Date.now())}`, lat: gpsPt.lat, lon: gpsPt.lon, cat: 'custom', color: CAT_META.custom.color, note: '', group: 'My Pins' });
+    persistPins(); drawUIOverlay();
+    $('pMark').textContent = 'Marked ✓'; setTimeout(() => { $('pMark').textContent = 'Mark spot'; }, 1500);
+  });
+  $('pExport').addEventListener('click', () => {
+    if (track.pts.length < 2) { alert('No track recorded yet.'); return; }
+    const body = track.pts.map((p) => `<trkpt lat="${p[0]}" lon="${p[1]}"><time>${new Date(p[2]).toISOString()}</time></trkpt>`).join('');
+    downloadFile(`paddle_${new Date(track.t0).toISOString().slice(0, 10)}.gpx`, `<?xml version="1.0"?><gpx version="1.1" creator="PaddleNav" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>Paddle</name><trkseg>${body}</trkseg></trk></gpx>`, 'application/gpx+xml');
+  });
+  $('fabGps').addEventListener('click', () => {
+    if (gpsWatchId == null) { $('btnGps').click(); gpsFollow = true; }
+    else if (gpsPt) { gpsFollow = true; view.cx = gpsPt.mx; view.cy = gpsPt.my; clampView(); renderStaticLayers(); }
+    uiRefresh();
+  });
+  setInterval(() => { if (uiTab === 'paddle') uiRefresh(); }, 5000);
+  if (track.on) setTimeout(startGps, 500);
+
   // --- Boot Sequence ---
   async function boot() {
     document.getElementById('datePicker').value = selDateStr;
@@ -3214,7 +3356,9 @@
           || validCores.find((c) => c.info.magic === 'PPACK002' && c.file.name.toLowerCase().includes('palau'))
           || validCores.find((c) => c.info.magic === 'PPACK002')
           || validCores[0];
-        await loadCorePPack(chosen.file, true, true);
+        const mine = validCores.filter((c) => RG.ofName(`${c.file.name} ${c.info.name}`) === RG.cur().id);
+        const pick = mine.includes(chosen) ? chosen : mine[0];
+        if (pick) await loadCorePPack(pick.file, true, true); else jumpPreset('full');
       }
       for (const f of tileFiles) {
         try {
