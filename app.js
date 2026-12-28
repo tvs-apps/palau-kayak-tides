@@ -2897,7 +2897,7 @@
     e.target.value = '';
   });
 
-  // ===== v19 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
+  // ===== v20 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
   const $ = (id) => document.getElementById(id);
   const sheet = $('hudBottom');
   let nDays = [1, 3, 5].includes(Number(localStorage.getItem('paddle_days'))) ? Number(localStorage.getItem('paddle_days')) : 3;
@@ -2939,7 +2939,14 @@
 
   // Paddle rating: 0 good, 1 caution, 2 poor, null = no forecast (never shown as good)
   // [caution limit, poor limit] in kt and m
-  const LIMITS = { wind: [12, 18], gust: [18, 25], wave: [0.5, 1.0], cur: [0.8, 1.4] };
+  // Your own limits replace these; they are saved on this device
+  const DEFAULT_LIMITS = { wind: [12, 18], gust: [18, 25], wave: [0.5, 1.0], cur: [0.8, 1.4], off: [8, 14] };
+  const LIMIT_ROWS = { wind: ['Wind', 'wind'], gust: ['Gusts', 'wind'], wave: ['Waves', 'height'], cur: ['Current', 'cur'], off: ['Offshore wind', 'wind'] };
+  const LIMITS = JSON.parse(JSON.stringify(DEFAULT_LIMITS));
+  try {
+    const saved = JSON.parse(localStorage.getItem('paddle_limits_v1')) || {};
+    for (const k in LIMITS) if (Array.isArray(saved[k]) && saved[k][0] > 0 && saved[k][1] >= saved[k][0]) LIMITS[k] = saved[k];
+  } catch (_) {}
   const RATING = ['Good', 'Caution', 'Poor'], RATING_COL = ['#34d399', '#fbbf24', '#f87171'];
   function assess(p) {
     if (!p.wx) return null;
@@ -2953,7 +2960,7 @@
     add(over(p.kt || 0, 'cur'), `current ${U.s('cur', p.kt || 0)}`);
     add(w.wxCode >= 95 ? 2 : 0, 'thunderstorm');
     add(w.ripRisk === 'standing' ? 2 : w.ripRisk === 'steep' ? 1 : 0, 'wind against tide');
-    if (isOffshore(p)) add(w.windKt >= 14 ? 2 : w.windKt >= 8 ? 1 : 0, `offshore wind ${U.s('wind', w.windKt)}`);
+    if (isOffshore(p)) add(over(w.windKt, 'off'), `offshore wind ${U.s('wind', w.windKt)}`);
     return { level, why };
   }
   function rate(p) { const a = assess(p); return a && a.level; }
@@ -3565,11 +3572,38 @@
     `<label><span>${title}</span><select data-unit="${k}">${Object.entries(opts).map(([v, o]) => `<option value="${v}"${U.key(k) === v ? ' selected' : ''}>${o[0]}</option>`).join('')}</select></label>`).join('');
   $('unitList').addEventListener('change', (e) => {
     U.set(e.target.dataset.unit, e.target.value);
-    syncSpeedInput(); updateLegend(); drawUIOverlay();
+    syncSpeedInput(); renderLimits(); updateLegend(); drawUIOverlay();
     if (routePoints.length >= 2) recomputeRoute(false);
     uiRefresh();
   });
-  $('ratingHelp').textContent = `Good, Caution or Poor. Caution from: wind ${LIMITS.wind[0]} kt, gusts ${LIMITS.gust[0]} kt, waves ${LIMITS.wave[0]} m, current ${LIMITS.cur[0]} kt, or wind against tide. Poor from: wind ${LIMITS.wind[1]} kt, gusts ${LIMITS.gust[1]} kt, waves ${LIMITS.wave[1]} m, current ${LIMITS.cur[1]} kt, or thunderstorms. Within 3 km of your launch point, offshore wind is Caution from 8 kt and Poor from 14 kt; elsewhere wind direction is not considered. Swell period is not considered.`;
+  function renderLimits() {
+    $('limitList').innerHTML = '<span></span><b style="color:#fbbf24">● Orange from</b><b style="color:#f87171">● Red from</b>' +
+      Object.entries(LIMIT_ROWS).map(([k, [title, kind]]) => `<span>${title} <small>${U.lab(kind)}</small></span>` +
+        [0, 1].map((i) => `<input type="number" inputmode="decimal" step="any" min="0" data-limit="${k}" data-i="${i}" aria-label="${title} ${i ? 'red' : 'orange'} from" value="${+U.v(kind, LIMITS[k][i]).toFixed(2 - (kind === 'wind' ? 1 : 0))}">`).join('')).join('');
+    $('ratingHelp').textContent = 'Green means everything is below your orange limits. Wind against tide is always at least orange, and thunderstorms are always red. Offshore wind only counts within 3 km of your launch point. Swell period is not considered.';
+  }
+  function limitsChanged() {
+    renderLimits();
+    scanId++; scanSig = ''; $('bestList').innerHTML = '';
+    uiRefresh();
+  }
+  $('limitList').addEventListener('change', (e) => {
+    const { limit: k, i } = e.target.dataset, shown = parseFloat(e.target.value);
+    if (shown > 0) {
+      const n = Number(i), value = U.back(LIMIT_ROWS[k][1], shown);
+      LIMITS[k][n] = value;
+      // red can never start below orange
+      LIMITS[k][1 - n] = n ? Math.min(LIMITS[k][0], value) : Math.max(LIMITS[k][1], value);
+      try { localStorage.setItem('paddle_limits_v1', JSON.stringify(LIMITS)); } catch (_) {}
+    }
+    limitsChanged();
+  });
+  $('limitReset').addEventListener('click', () => {
+    if (!confirm('Reset all rating limits to the original values?')) return;
+    for (const k in LIMITS) LIMITS[k] = [...DEFAULT_LIMITS[k]];
+    try { localStorage.removeItem('paddle_limits_v1'); } catch (_) {}
+    limitsChanged();
+  });
   syncSpeedInput(); updateLegend();
   if (track.on) setTimeout(startGps, 500);
 
@@ -3779,7 +3813,7 @@
     onTimeChanged(true);
     $('sheetBody').scrollTop = 0;
   });
-
+  renderLimits();
   // --- Boot Sequence ---
   async function boot() {
     document.getElementById('datePicker').value = selDateStr;
