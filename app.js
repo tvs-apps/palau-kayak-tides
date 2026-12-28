@@ -332,6 +332,7 @@
       const dv = new DataView(rawBuf);
       const hdrLen = dv.getUint32(0, true);
       H = JSON.parse(new TextDecoder().decode(new Uint8Array(rawBuf, 4, hdrLen)));
+      appLog('PACK', `${file.name} [${magic}] ${H.nx}x${H.ny} eta=${H.nx_e}x${H.ny_e} mllw=${H.mllwOffset ?? '?'} consts=${(H.constituents || []).length}`);
       let off = 4 + hdrLen;
       const nCells = H.nx * H.ny;
       depthU8 = new Uint8Array(rawBuf, off, nCells); off += nCells;
@@ -353,6 +354,7 @@
       ]);
       reefImg = bmp;
       H = meta;
+      appLog('PACK', `${file.name} [${magic}] ${H.nx}x${H.ny} tiles=${H.tileCount || 0} eta=${H.nx_e}x${H.ny_e} mllw=${H.mllwOffset ?? '?'} consts=${(H.constituents || []).length}`);
 
       const ovN = H.ovNx * H.ovNy;
       const ovDepthU8 = new Uint8Array(ovBuf, 0, ovN);
@@ -4354,6 +4356,229 @@
   $('tcMonth').addEventListener('click', (e) => {
     const b = e.target.closest('[data-tcday]');
     if (b) { $('tcDate').value = b.dataset.tcday; tcLoadTyped(); $('tcDate').scrollIntoView(); }
+  });
+
+
+  // ===== In-app Debug Logger & One-Tap Tide Report Copier =====
+  function appLog(tag, msg) {
+    const arr = (window.__palauAppLogs = window.__palauAppLogs || []);
+    const now = new Date();
+    const ts = now.toISOString().slice(11, 19);
+    const line = `${ts} [${tag}] ${String(msg)}`;
+    arr.push(line);
+    if (arr.length > 200) arr.splice(0, arr.length - 200);
+    const ta = document.getElementById('logText');
+    if (ta && document.getElementById('logDlg')?.classList.contains('show')) {
+      ta.value = buildFullLogText(false);
+    }
+  }
+
+  (function hookConsoleAndErrors() {
+    if (window.__palauLogHooked) return;
+    window.__palauLogHooked = true;
+    const fmtArg = (a) => {
+      if (a instanceof Error) return a.stack || a.message || String(a);
+      if (typeof a === 'object' && a !== null) { try { return JSON.stringify(a).slice(0, 240); } catch (_) { return String(a); } }
+      return String(a);
+    };
+    for (const lvl of ['warn', 'error']) {
+      const orig = console[lvl].bind(console);
+      console[lvl] = (...args) => {
+        appLog(lvl.toUpperCase(), args.map(fmtArg).join(' '));
+        return orig(...args);
+      };
+    }
+    window.addEventListener('error', (e) => {
+      appLog('ERR', `${e.message} (${e.filename || ''}:${e.lineno || 0})`);
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      appLog('REJ', fmtArg(e.reason));
+    });
+    appLog('BOOT', `PWA v25 | ${navigator.platform || ''} | ${window.innerWidth}x${window.innerHeight}`);
+  })();
+
+  function copyTextRobust(text, btn, fallbackBox) {
+    const orig = btn ? btn.textContent : '';
+    const flash = (m) => {
+      if (!btn) return;
+      btn.textContent = m;
+      setTimeout(() => { btn.textContent = orig; }, 1800);
+    };
+    const showFallback = () => {
+      if (!fallbackBox) return;
+      fallbackBox.style.display = 'block';
+      fallbackBox.value = text;
+      fallbackBox.focus();
+      fallbackBox.select();
+      try { fallbackBox.setSelectionRange(0, text.length); } catch (_) {}
+    };
+    const execCopy = () => {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;font-size:16px;';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch (_) { return false; }
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        navigator.clipboard.writeText(text).then(
+          () => flash('✓ Copied'),
+          () => { if (execCopy()) flash('✓ Copied'); else { showFallback(); flash('Select & copy below'); } }
+        );
+        return;
+      } catch (_) {}
+    }
+    if (execCopy()) flash('✓ Copied');
+    else { showFallback(); flash('Select & copy below'); }
+  }
+
+  function mercToLonLatSafe(mx, my) {
+    const lon = mx * 180.0 / 20037508.342789244;
+    const lat = (2.0 * Math.atan(Math.exp(my / 6378137.0)) - Math.PI / 2.0) * 180.0 / Math.PI;
+    return [lon, lat];
+  }
+
+  function packSummaryLines() {
+    const reg = RG.cur ? RG.cur() : { id: '?', name: '?' };
+    const lines = [
+      `region=${reg.id} | pack=${activeCoreFilename || 'none'} | paged=${pagedCore ? 'PPACK002' : (H ? 'PPACK001' : 'none')}`,
+    ];
+    if (H) {
+      const mb = H.mercBounds ? H.mercBounds : null;
+      let bb = '';
+      if (mb) {
+        const [w, s] = mercToLonLatSafe(mb[0], mb[1]);
+        const [e, n] = mercToLonLatSafe(mb[2], mb[3]);
+        bb = ` bounds=[${s.toFixed(3)}..${n.toFixed(3)}N, ${w.toFixed(3)}..${e.toFixed(3)}E]`;
+      }
+      lines.push(`grid=${H.nx}x${H.ny} eta=${H.nx_e}x${H.ny_e} mllwOffset=${H.mllwOffset ?? '?'} consts=${(H.constituents || []).join(',')}${bb}`);
+    }
+    return lines;
+  }
+
+  function tcBuildReport() {
+    const st = tcStation();
+    const date = ($('tcDate') && $('tcDate').value) || selDateStr;
+    const noaa = !!st.noaa;
+    const lines = [
+      '=== TIDE CHECK REPORT ===',
+      `time_utc=${new Date().toISOString()} | date=${date}`,
+      ...packSummaryLines(),
+      `station=${st.name} (${st.lat.toFixed(4)}, ${st.lon.toFixed(4)})${noaa ? ` NOAA:${st.noaa}` : ''}`,
+    ];
+    const spot = tcSpot(st);
+    if (!spot) {
+      lines.push('status=OUTSIDE_PACK_BOUNDS');
+      return lines.join('\n');
+    }
+    const [slon, slat] = mercToLonLatSafe(spot.mx, spot.my);
+    const dLat = (slat - st.lat) * 111320;
+    const dLon = (slon - st.lon) * 111320 * Math.cos(st.lat * Math.PI / 180);
+    const dM = Math.round(Math.hypot(dLat, dLon));
+    lines.push(`sampled_cell=(${slat.toFixed(5)}, ${slon.toFixed(5)}) dist_from_station=${dM}m`);
+
+    let official = [];
+    const saved = noaa ? tcRead(`paddle_noaa_${st.noaa}`, null) : null;
+    if (noaa && saved) {
+      official = saved.pred.filter((p) => tcDateStr(p[0]) === date).map((p) => ({ t: p[0], v: p[1], type: p[2] }));
+    } else if (!noaa) {
+      official = tcParse($('tcText').value, date, $('tcHour').checked);
+    }
+    const model = tcModel(spot, tcDay(date) - 4 * 3600000, tcDay(date, 1) + 4 * 3600000);
+    if (!official.length) {
+      lines.push('day_official=NONE');
+      for (const m of model.filter((x) => tcDateStr(x.t) === date)) {
+        lines.push(`  app ${m.type} ${tcHm(m.t)} ${m.v.toFixed(2)}m`);
+      }
+    } else {
+      const { rows, offset } = tcCompare(official, model, noaa);
+      lines.push(`--- Day ${date} (m, MLLW${!noaa && offset ? `, datum_adj=${offset.toFixed(2)}m` : ''}) ---`);
+      for (const r of rows) {
+        const mark = r.level === 0 ? 'OK' : r.level === 1 ? 'WARN' : 'BAD';
+        const oStr = `${tcHm(r.o.t)} ${r.o.v.toFixed(2)}m`;
+        const mStr = r.m ? `${tcHm(r.m.t)} ${r.m.v.toFixed(2)}m` : 'none';
+        const dStr = r.m ? `dt=${tcSigned(r.min)}m dh=${r.dv === null ? 'n/a' : tcSigned(r.dv, 2) + 'm'}` : 'unmatched';
+        lines.push(`  [${mark.padEnd(4)}] ${r.o.type || '?'} | off=${oStr} | app=${mStr} | ${dStr}`);
+      }
+    }
+
+    if (noaa && saved) {
+      const from = tcDay(date), to = tcDay(date, 30);
+      const off30 = saved.pred.filter((p) => p[0] >= from && p[0] < to).map((p) => ({ t: p[0], v: p[1], type: p[2] }));
+      if (off30.length) {
+        const { rows: r30 } = tcCompare(off30, tcModel(spot, from - 4 * 3600000, to + 4 * 3600000), true);
+        const p30 = r30.filter((r) => r.m);
+        const nOk = r30.filter((r) => r.level === 0).length;
+        const nWarn = r30.filter((r) => r.level === 1).length;
+        const nBad = r30.filter((r) => r.level === 2).length;
+        const mean = (fn) => p30.reduce((s, r) => s + fn(r), 0) / Math.max(1, p30.length);
+        const maxAbs = (fn) => p30.reduce((m, r) => Math.max(m, Math.abs(fn(r))), 0);
+        lines.push(`--- 30-day summary (${date} +30d, n=${r30.length}, paired=${p30.length}) ---`);
+        lines.push(`  match=${nOk} warn=${nWarn} bad=${nBad}`);
+        lines.push(`  time: bias=${tcSigned(mean((r) => r.min), 1)} min | MAE=${mean((r) => Math.abs(r.min)).toFixed(1)} min | max=${Math.round(maxAbs((r) => r.min))} min`);
+        lines.push(`  hgt : bias=${tcSigned(mean((r) => r.dv), 3)} m   | MAE=${mean((r) => Math.abs(r.dv)).toFixed(3)} m   | max=${maxAbs((r) => r.dv).toFixed(3)} m`);
+      }
+    }
+    return lines.join('\n');
+  }
+
+  function buildFullLogText(includeTide) {
+    const arr = window.__palauAppLogs || [];
+    const parts = [
+      '=== PALAU FLOW DEBUG LOG ===',
+      `time_utc=${new Date().toISOString()}`,
+      ...packSummaryLines(),
+      `events=${arr.length}`,
+      '--- events ---',
+      ...(arr.length ? arr : ['(no events yet)']),
+    ];
+    if (includeTide) {
+      parts.push('', tcBuildReport());
+    }
+    return parts.join('\n');
+  }
+
+  function openLogDialog() {
+    const txt = buildFullLogText(false);
+    $('logText').value = txt;
+    $('logStatus').textContent = `${(window.__palauAppLogs || []).length} events · ${activeCoreFilename || 'no pack loaded'}`;
+    $('logDlg').classList.add('show');
+  }
+
+  $('tcCopyBtn').addEventListener('click', () => {
+    const rep = tcBuildReport();
+    appLog('TIDE_CHECK', rep.split('\n').filter((l) => l.includes('time:') || l.includes('match=') || l.includes('station=')).join(' | '));
+    copyTextRobust(rep, $('tcCopyBtn'), $('tcCopyBox'));
+  });
+  $('tcOpenLogBtn').addEventListener('click', () => {
+    $('tcDlg').classList.remove('show');
+    openLogDialog();
+  });
+  $('mLog').addEventListener('click', openLogDialog);
+  $('logClose').addEventListener('click', () => $('logDlg').classList.remove('show'));
+  $('logCopyBtn').addEventListener('click', () => {
+    const txt = buildFullLogText(false);
+    $('logText').value = txt;
+    copyTextRobust(txt, $('logCopyBtn'), $('logText'));
+  });
+  $('logCopyAllBtn').addEventListener('click', () => {
+    const txt = buildFullLogText(true);
+    $('logText').value = txt;
+    copyTextRobust(txt, $('logCopyAllBtn'), $('logText'));
+  });
+  $('logClearBtn').addEventListener('click', () => {
+    window.__palauAppLogs = [];
+    appLog('LOG', 'cleared');
+    $('logText').value = buildFullLogText(false);
+    $('logStatus').textContent = 'Cleared';
   });
 
   // --- Boot Sequence ---
