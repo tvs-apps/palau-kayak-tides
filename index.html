@@ -299,7 +299,7 @@
   .chkRow { font-size: 12.5px; display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin: 8px 0; line-height: 1.35; }
   .chkRow input[type="checkbox"] { width: 18px; height: 18px; margin-top: 1px; flex-shrink: 0; }
 
-  /* ===== v21 Paddle UI ===== */
+  /* ===== v22 Paddle UI ===== */
   :root { --region: #2dd4bf; --hud-bot-h: 230px; }
   :root[data-region="tas"] { --region: #fb923c; }
   #hudTop, #legacyDock, #tapCard, #gpsPill, #popBackdrop, #popMode, #popMap, #popTools { display: none !important; }
@@ -440,6 +440,10 @@
   .check > span { flex: none; width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-weight: 800; font-size: 13px; color: #04131f; }
   .check .ok { background: #34d399; } .check .no { background: #fbbf24; } .check .opt { background: #64748b; }
   .check div { flex: 1; min-width: 0; } .check b { font-size: 13px; } .check small { display: block; font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+
+  .pickRegion { font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  #packPick .pick { display: block; width: 100%; text-align: left; margin: 0 0 6px; padding: 9px 12px; }
+  #packPick .pick small { display: block; font-weight: 400; opacity: .8; font-size: 11.5px; }
 </style>
 </head>
 <body>
@@ -522,7 +526,7 @@
     <button id="btnPacks" class="btn">📦 Offline Map Packs</button>
   </div>
   <div class="popFooter">
-    <span id="appVerText">v22 · Dec 28 18:05</span>
+    <span id="appVerText">v23 · Dec 29 06:51</span>
     <button id="btnCheckUpdate" class="btn sm" style="min-height:26px;padding:2px 8px;font-size:11px;">↻ Update</button>
   </div>
 </div>
@@ -796,7 +800,7 @@
   </div>
 </div>
 
-<!-- v21 Paddle UI -->
+<!-- v22 Paddle UI -->
 <div id="topBar">
   <div id="regionSeg" role="tablist" aria-label="Region">
     <button data-region="palau">Palau</button>
@@ -880,6 +884,8 @@
     <section id="pane-more" class="pane">
       <h3>Units</h3>
       <div id="unitList"></div>
+      <h3>Data pack in use</h3>
+      <div id="packPick"></div>
       <h3>Offline data</h3>
       <div class="btnRow"><button id="mSetup" class="btn">✓ Setup checklist</button></div>
       <div class="btnRow"><button id="mPacks" class="btn">Offline packs</button><button id="mPins" class="btn">Pins & GPX</button></div>

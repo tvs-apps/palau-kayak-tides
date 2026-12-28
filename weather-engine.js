@@ -184,7 +184,7 @@ window.PalauWeather = (() => {
     const { wx, wy, mercBounds, landMask, elevM } = T;
     if (!dem) {
       // Fallback before DEM loads: moderate default island height
-      for (let i = 0; i < wx * wy; i++) elevM[i] = landMask[i] ? 35.0 : 0.0;
+      for (let i = 0; i < wx * wy; i++) elevM[i] = landMask[i] ? (mercBounds[1] < 0 ? 5.0 : 35.0) : 0.0;
       return;
     }
     const [tx0, ty0, tx1, ty1] = mercBounds;
@@ -229,6 +229,10 @@ window.PalauWeather = (() => {
 
 
   // --- Precomputed Mac 2D Navier-Stokes Wind CFD Atlas ---
+  function releasePalauData() {
+    dem = null; atlas = null; activeAtlasU = null; activeAtlasV = null; activeAtlasKey = ''; microCacheKey = '';
+  }
+
   function loadWindAtlasBuffer(rawBuf) {
     const dv = new DataView(rawBuf);
     const hdrLen = dv.getUint32(0, true);
@@ -1186,6 +1190,7 @@ window.PalauWeather = (() => {
     hasWindAtlas: () => !!atlas,
     sampleElevAtMerc,
     hasDem: () => !!dem,
+    releasePalauData,
     fetchOpenMeteo,
     loadDemoTradeWind,
     importPackText,

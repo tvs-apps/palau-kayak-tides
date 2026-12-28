@@ -307,7 +307,7 @@
     if (magic !== 'PPACK001' && magic !== 'PPACK002') throw new Error('Not a valid .ppack core file');
     const metaLen = new DataView(headBuf).getUint32(8, true);
     const meta = JSON.parse(new TextDecoder().decode(await file.slice(12, 12 + metaLen).arrayBuffer()));
-    return { magic, name: meta.name || file.name };
+    return { magic, name: meta.name || file.name, ramMB: await coreRam(file, magic, metaLen, meta) };
   }
 
   async function loadCorePPack(file, pinned, forceRecenter = false) {
@@ -392,10 +392,12 @@
       WX.initTerrainFromCore({ ...H, nx: H.ovNx, ny: H.ovNy }, ovDepthU8);
     }
 
-    if (applyRegion(H.mercBounds[1] < 0 ? 'tas' : 'palau') && routePoints.length < 2) routeAnalysis = null;
+    if (applyRegion(H.mercBounds[1] < 0 ? 'tas' : 'palau')) { routeAnalysis = null; loadRegionAssets(); syncMapPacks(); }
     activeCoreFilename = file.name;
     try { localStorage.setItem('palau_active_core_v1', file.name); } catch (_) {}
-    loadedPacks.set(file.name, { filename: file.name, kind: 'core', name: meta.name || '50m Currents + Reef', size: file.size, pinned, file });
+    rememberCore(file.name);
+    loadedPacks.set(file.name, { filename: file.name, kind: 'core', name: meta.name || '50m Currents + Reef', size: file.size, pinned, file, magic, ramMB: await coreRam(file, magic, metaLen, meta) });
+    renderPackPick();
     const stEl = document.getElementById('appStatus');
     if (stEl) stEl.textContent = meta.name || file.name;
     updateActiveHarmonicWeights();
@@ -418,6 +420,12 @@
     const idxStart = 16 + metaLen;
     const idxBuf = await file.slice(idxStart, idxStart + count * 24).arrayBuffer();
     const layerId = meta.id || file.name.replace(/\.ptiles$/i, '');
+    const rec = {
+      filename: file.name, kind: 'tiles', name: `${meta.name} (z${meta.minZoom}-${meta.maxZoom})`,
+      size: file.size, pinned, layerId, file,
+    };
+    loadedPacks.set(file.name, rec);
+    if (regionOfPack(rec) !== RG.cur().id) return;
 
     const prev = tileLayers.get(layerId);
     if (prev) { for (const v of prev.cache.values()) if (v && v.close) v.close(); }
@@ -426,10 +434,6 @@
       id: layerId, name: meta.name || layerId, filename: file.name,
       minZoom: meta.minZoom, maxZoom: meta.maxZoom, mime: meta.mime || '',
       count, file, idxView: new DataView(idxBuf), cache: new Map(),
-    });
-    loadedPacks.set(file.name, {
-      filename: file.name, kind: 'tiles', name: `${meta.name} (z${meta.minZoom}-${meta.maxZoom})`,
-      size: file.size, pinned, layerId,
     });
     refreshLayerDropdown();
     if (activeLayerId === layerId) drawBasemap();
@@ -456,7 +460,7 @@
       ? layer.file.slice(rec[0], rec[0] + rec[1], layer.mime)
       : layer.file.slice(rec[0], rec[0] + rec[1]);
     createImageBitmap(blob).then((bmp) => {
-      if (layer.cache.size > 220) {
+      if (layer.cache.size > 96) {
         const firstKey = layer.cache.keys().next().value;
         const old = layer.cache.get(firstKey);
         if (old && old.close) old.close();
@@ -2343,7 +2347,7 @@
   });
 
   // --- Top HUD & Time Controls ---
-  document.getElementById('layerSelect').addEventListener('change', (e) => { activeLayerId = e.target.value; drawBasemap(); });
+  document.getElementById('layerSelect').addEventListener('change', (e) => { activeLayerId = e.target.value; trimTileCaches(); drawBasemap(); });
   document.getElementById('presetSelect').addEventListener('change', (e) => { gpsFollow = false; document.getElementById('btnFollow').classList.remove('good'); jumpPreset(e.target.value); });
   document.getElementById('btnFlow').addEventListener('click', (e) => { showFlow = !showFlow; e.target.classList.toggle('active', showFlow); resetParticles(); });
   document.getElementById('btnHeat').addEventListener('click', (e) => { showHeat = !showHeat; e.target.classList.toggle('active', showHeat); drawHeatmap(); });
@@ -2812,47 +2816,49 @@
   const packModal = document.getElementById('packModal');
   function renderPackList() {
     const el = document.getElementById('packList');
+    renderPackPick();
     if (loadedPacks.size === 0) {
       el.innerHTML = '<div style="font-size:12px;color:#93b4c8;text-align:center;padding:8px;">No offline packs loaded yet.</div>';
       return;
     }
-    el.innerHTML = [...loadedPacks.values()].map((p) => {
+    const row = (p) => {
       const isActive = p.kind === 'core' && p.filename === activeCoreFilename;
       const coreCtrl = p.kind === 'core'
         ? (isActive
-            ? `<span class="tag" style="background:#065f46;color:#a7f3d0;">Active</span>`
-            : `<button class="btn" data-use="${p.filename}">Use</button>`)
+            ? `<span class="tag" style="background:#065f46;color:#a7f3d0;">In use</span>`
+            : `<button class="btn" data-use="${esc(p.filename)}">Use</button>`)
         : '';
-      return `<div class="listRow"><div><b>${p.name}</b><div style="font-size:10.5px;color:#93b4c8;">${p.filename} · ${(p.size / 1048576).toFixed(1)} MB</div></div>` +
+      return `<div class="listRow"><div style="min-width:0;overflow-wrap:anywhere"><b>${esc(p.name)}</b><div style="font-size:10.5px;color:#93b4c8;">${esc(p.filename)} · ${(p.size / 1048576).toFixed(1)} MB${p.kind === 'core' ? ramText(p) : ''}</div></div>` +
         `<div style="display:flex;gap:6px;align-items:center;">${coreCtrl}<span class="tag ${p.pinned ? '' : 'mem'}">${p.pinned ? 'Pinned' : 'Session'}</span>` +
-        `<button class="btn bad" data-rm="${p.filename}">✕</button></div></div>`;
+        `<button class="btn bad" data-rm="${esc(p.filename)}">✕</button></div></div>`;
+    };
+    el.innerHTML = Object.values(RG.LIST).map((r) => {
+      const list = [...loadedPacks.values()].filter((p) => regionOfPack(p) === r.id)
+        .sort((a, b) => a.kind.localeCompare(b.kind) || a.filename.localeCompare(b.filename));
+      if (!list.length) return '';
+      const where = r.id === RG.cur().id ? 'open now' : 'not in memory';
+      return `<h4 style="margin:12px 0 4px">${r.name} <small style="font-weight:400;color:#93b4c8">(${where})</small></h4>` + list.map(row).join('');
     }).join('');
     el.querySelectorAll('button[data-use]').forEach((b) => b.addEventListener('click', async () => {
-      const fn = b.dataset.use;
-      const rec = loadedPacks.get(fn);
+      const rec = loadedPacks.get(b.dataset.use);
       const st = document.getElementById('packStatus');
       if (!rec || !rec.file) return;
-      try {
-        if (st) st.textContent = `Switching to ${rec.name}…`;
-        await loadCorePPack(rec.file, rec.pinned, true);
-        if (st) st.textContent = `✓ Active: ${rec.name}`;
-        renderPackList();
-      } catch (err) {
-        if (st) st.textContent = `Error: ${err.message}`;
-      }
+      if (st) st.textContent = `Switching to ${rec.name}…`;
+      await switchRegion(regionOfPack(rec), rec.filename);
+      if (st) st.textContent = activeCoreFilename === rec.filename ? `✓ In use: ${rec.name}` : 'Could not open that pack';
+      renderPackList();
     }));
     el.querySelectorAll('button[data-rm]').forEach((b) => b.addEventListener('click', async () => {
       const fn = b.dataset.rm;
       const rec = loadedPacks.get(fn);
-      if (rec && rec.pinned) { try { await opfsCall({ cmd: 'delete', filename: fn, name: fn }); } catch (_) {} }
-      if (rec && rec.layerId) tileLayers.delete(rec.layerId);
+      if (!rec || !confirm(`Remove ${fn} from this phone? You would need signal or the Files copy to add it again.`)) return;
+      if (rec.pinned) { try { await opfsCall({ cmd: 'delete', filename: fn, name: fn }); } catch (_) {} }
       loadedPacks.delete(fn);
-      if (rec && rec.kind === 'core' && fn === activeCoreFilename) {
-        H = null; depthU8 = null; uvQ = null; etaPlanes = null; pagedCore = null; reefImg = null; activeCoreFilename = null;
-        const nextCore = [...loadedPacks.values()].find((x) => x.kind === 'core' && x.file);
-        if (nextCore) await loadCorePPack(nextCore.file, nextCore.pinned, true);
+      if (rec.kind === 'core' && fn === activeCoreFilename) {
+        unloadCore();
+        await loadFirstGood(preferredCores(RG.cur().id), false);
       }
-      refreshLayerDropdown(); renderPackList(); renderStaticLayers();
+      await syncMapPacks(); renderPackList(); renderStaticLayers();
     }));
   }
 
@@ -2897,7 +2903,7 @@
     e.target.value = '';
   });
 
-  // ===== v21 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
+  // ===== v22 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
   const $ = (id) => document.getElementById(id);
   const sheet = $('hudBottom');
   let nDays = [1, 3, 5].includes(Number(localStorage.getItem('paddle_days'))) ? Number(localStorage.getItem('paddle_days')) : 3;
@@ -3375,6 +3381,7 @@
     if (t === 'more' && uiTab !== 'more') { snapBeforeMore = sheet.dataset.snap; setSnap('full'); }
     else if (t !== 'more' && uiTab === 'more' && snapBeforeMore) { setSnap(snapBeforeMore); snapBeforeMore = null; }
     uiTab = t;
+    if (t === 'more') renderPackPick();
     document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === t));
     document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('on', p.id === `pane-${t}`));
     if (routeMode !== (t === 'route')) toggleRoutePanel(t === 'route');
@@ -3439,19 +3446,155 @@
     fillPresets();
     return true;
   }
-  async function switchRegion(id) {
-    if (!applyRegion(id)) return;
+  // ===== Data packs: only the region on screen is held in memory =====
+  const APP_FILES = ['./index.html', './app.js', './gpx-kml.js', './weather-engine.js', './route-engine.js', './opfs-worker.js', './pois.json', './palau_dem.bin.gz', './palau_wind_atlas.bin.gz'];
+  function regionOfPack(p) { return RG.ofName(`${p.filename} ${p.name}`); }
+  function savedCores() { try { return JSON.parse(localStorage.getItem('paddle_core_v1')) || {}; } catch (_) { return {}; } }
+  function rememberCore(filename) {
+    try { localStorage.setItem('paddle_core_v1', JSON.stringify({ ...savedCores(), [RG.cur().id]: filename })); } catch (_) {}
+  }
+  // Best first: your last choice for the region, then paged packs (lighter on memory)
+  function preferredCores(id) {
+    const saved = savedCores()[id];
+    let legacy = null;
+    try { legacy = localStorage.getItem('palau_active_core_v1'); } catch (_) {}
+    const rank = (p) => (p.filename === saved ? 0 : p.filename === legacy ? 1 : p.magic === 'PPACK002' ? 2 : 3);
+    return [...loadedPacks.values()].filter((p) => p.kind === 'core' && p.file && regionOfPack(p) === id)
+      .sort((a, b) => rank(a) - rank(b) || (a.magic === 'PPACK002' ? b.size - a.size : a.size - b.size));
+  }
+  // Approximate working memory of a core pack, in MB
+  async function coreRam(file, magic, metaLen, meta) {
+    try {
+      if (magic === 'PPACK001') {
+        const end = 12 + metaLen + meta.flowGzipLen; // gzip stores the unpacked size in its last 4 bytes
+        return new DataView(await file.slice(end - 4, end).arrayBuffer()).getUint32(0, true) / 1048576;
+      }
+      return (meta.overviewLen + meta.indexLen + 28 * meta.tileSize * meta.tileSize * 27) / 1048576;
+    } catch (_) { return null; }
+  }
+  function ramText(p) {
+    if (!p.ramMB) return '';
+    return ` · about ${p.ramMB < 10 ? Math.ceil(p.ramMB) : Math.round(p.ramMB / 5) * 5} MB of memory`;
+  }
+
+  function freeLayer(l) {
+    for (const v of l.cache.values()) if (v && v.close) v.close();
+    l.cache.clear();
+  }
+  function trimTileCaches() {
+    for (const [id, l] of tileLayers) if (id !== activeLayerId) freeLayer(l);
+  }
+  // Open this region's map backgrounds and close the other region's
+  async function syncMapPacks() {
+    const id = RG.cur().id;
+    for (const [lid, l] of tileLayers) {
+      const rec = loadedPacks.get(l.filename);
+      if (!rec || regionOfPack(rec) !== id) { freeLayer(l); tileLayers.delete(lid); }
+    }
+    for (const rec of [...loadedPacks.values()]) {
+      if (rec.kind !== 'tiles' || RG.cur().id !== id || regionOfPack(rec) !== id || tileLayers.has(rec.layerId)) continue;
+      try { await loadTilePack(rec.file, rec.pinned); } catch (err) { console.warn('Map pack failed:', rec.filename, err); }
+    }
+    refreshLayerDropdown();
+  }
+
+  // The land height grid and wind atlas cover Palau only
+  let assetJob = null;
+  function loadRegionAssets() {
+    if (RG.cur().id !== 'palau') { WX.releasePalauData(); return Promise.resolve(); }
+    if (assetJob) return assetJob;
+    assetJob = (async () => {
+      const parts = [['./palau_dem.bin.gz', () => WX.hasDem(), (b) => WX.loadElevationBuffer(b)],
+        ['./palau_wind_atlas.bin.gz', () => WX.hasWindAtlas(), (b) => WX.loadWindAtlasBuffer(b)]];
+      for (const [path, have, use] of parts) {
+        if (have() || RG.cur().id !== 'palau') continue;
+        try {
+          const resp = await fetch(path);
+          if (!resp.ok) continue;
+          const buf = await new Response(resp.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+          if (RG.cur().id === 'palau') { use(buf); weekCache = null; }
+        } catch (err) { console.warn('Could not load', path, err); }
+      }
+    })().finally(() => { assetJob = null; });
+    return assetJob;
+  }
+
+  function unloadCore() {
+    if (reefImg && reefImg.close) reefImg.close();
+    if (pagedCore) { pagedCore.cache.clear(); pagedCore.inflight.clear(); }
     H = null; depthU8 = null; uvQ = null; etaPlanes = null; pagedCore = null; reefImg = null; activeCoreFilename = null; heatBounds = null; squallBounds = null;
-    activeLayerId = 'reef'; $('layerSelect').value = 'reef';
-    jumpToNow();
-    const rec = [...loadedPacks.values()].find((x) => x.kind === 'core' && x.file && RG.ofName(`${x.filename} ${x.name}`) === id);
-    if (rec) {
-      try { await loadCorePPack(rec.file, rec.pinned, true); } catch (err) { alert(`Could not load pack: ${err.message}`); }
-    } else jumpPreset('full');
+  }
+  async function loadFirstGood(list, recentre) {
+    for (const rec of list) {
+      try { await loadCorePPack(rec.file, rec.pinned, recentre); return true; }
+      catch (err) { console.warn('Pack failed:', rec.filename, err); unloadCore(); }
+    }
+    if (list.length) alert(`Could not open ${list[0].filename}. Load it again from Files under Offline packs.`);
+    return false;
+  }
+  async function doSwitch(id, filename) {
+    const changed = applyRegion(id);
+    if (!changed && (!filename || filename === activeCoreFilename)) return;
+    unloadCore();
+    if (changed) { activeLayerId = 'reef'; $('layerSelect').value = 'reef'; jumpToNow(); }
+    await loadRegionAssets();
+    await syncMapPacks();
+    const list = preferredCores(id);
+    if (filename) list.sort((a, b) => (b.filename === filename) - (a.filename === filename));
+    if (!(await loadFirstGood(list, changed))) jumpPreset('full');
     updateActiveHarmonicWeights();
     if (routePoints.length) recomputeRoute(false);
-    renderStaticLayers(); uiRefresh();
+    renderStaticLayers(); renderPackPick(); uiRefresh();
   }
+  // One switch at a time, so quick taps can't load two packs together
+  let swapChain = Promise.resolve();
+  function switchRegion(id, filename) {
+    swapChain = swapChain.then(() => doSwitch(id, filename)).catch((err) => console.warn('Switch failed:', err));
+    return swapChain;
+  }
+
+  function renderPackPick() {
+    let html = '';
+    for (const reg of Object.values(RG.LIST)) {
+      const list = preferredCores(reg.id).sort((a, b) => a.filename.localeCompare(b.filename));
+      if (!list.length) continue;
+      html += `<div class="pickRegion">${reg.name}</div>` + list.map((p) => {
+        const on = p.filename === activeCoreFilename;
+        return `<button class="btn pick${on ? ' active' : ''}" data-pick="${esc(p.filename)}" data-reg="${reg.id}">${on ? '✓ ' : ''}${esc(p.filename)}<small>${(p.size / 1048576).toFixed(0)} MB file${ramText(p)}${p.pinned ? '' : ' · not saved on phone'}</small></button>`;
+      }).join('');
+    }
+    $('packPick').innerHTML = html || '<p style="font-size:12px;color:var(--muted)">No tide and current packs loaded yet.</p>';
+  }
+  $('packPick').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-pick]');
+    if (b) await switchRegion(b.dataset.reg, b.dataset.pick);
+  });
+
+  // Reopen saved packs at launch. Works with no signal: everything is read from the phone.
+  async function restorePacks() {
+    const files = [];
+    try {
+      const root = await navigator.storage.getDirectory();
+      for await (const [name, handle] of root.entries()) {
+        if (handle.kind !== 'file' || !/\.(ppack|ptiles)$/i.test(name)) continue;
+        try { files.push(await handle.getFile()); } catch (err) { console.warn('Unreadable pack:', name, err); }
+      }
+    } catch (_) { return; }
+    for (const f of files.filter((x) => /\.ppack$/i.test(x.name))) {
+      try {
+        const info = await peekCoreMeta(f);
+        loadedPacks.set(f.name, { filename: f.name, kind: 'core', name: info.name, size: f.size, pinned: true, file: f, magic: info.magic, ramMB: info.ramMB });
+      } catch (err) { console.warn('Skipped corrupt pack:', f.name, err); }
+    }
+    const list = preferredCores(RG.cur().id);
+    if (!list.length || !(await loadFirstGood(list, true))) jumpPreset('full');
+    for (const f of files.filter((x) => /\.ptiles$/i.test(x.name))) {
+      try { await loadTilePack(f, true); } catch (err) { console.warn('Skipped corrupt pack:', f.name, err); }
+    }
+    renderPackPick();
+    if (files.length && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  }
+
   document.querySelectorAll('#regionSeg button').forEach((b) => b.addEventListener('click', () => switchRegion(b.dataset.region)));
   fillPresets();
 
@@ -3969,13 +4112,15 @@
     let protectedStore = false;
     try { protectedStore = await navigator.storage.persisted(); } catch (_) {}
     const installed = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-    const offline = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+    let missing = 1;
+    try { missing = (await Promise.all(APP_FILES.map((n) => caches.match(n, { ignoreSearch: true })))).filter((r) => !r).length; } catch (_) {}
+    const offline = !!(navigator.serviceWorker && navigator.serviceWorker.controller) && !missing;
     let html = '<h3>This phone</h3>' +
       row(installed, 'On your Home Screen', installed ? 'Opened as an app.' : 'In Safari tap Share, then Add to Home Screen. Then load your files inside that app, as it keeps its own storage.') +
-      row(offline, 'Opens without signal', offline ? 'The app is saved for offline use.' : 'Close and reopen once while online.') +
+      row(offline, 'Opens without signal', offline ? 'All app files are saved on this phone.' : 'Open the app with signal, then close it and open it again.') +
       row(protectedStore, 'Storage protected', protectedStore ? 'The phone should keep your files.' : 'Ask the phone not to clear your files.', protectedStore ? '' : 'persist', 'Ask', true);
     for (const reg of Object.values(RG.LIST)) {
-      const core = packs.find((p) => p.kind === 'core' && RG.ofName(`${p.filename} ${p.name}`) === reg.id);
+      const core = preferredCores(reg.id)[0];
       const tiles = packs.filter((p) => p.kind === 'tiles' && RG.ofName(`${p.filename} ${p.name}`) === reg.id).length;
       const at = WX.fetchedAt(reg.id), age = at ? (Date.now() - at) / 3600000 : null;
       const places = ((window.PADDLE_PLACES || {})[reg.id] || []).length;
@@ -4014,6 +4159,9 @@
   });
   // --- Boot Sequence ---
   async function boot() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
     document.getElementById('datePicker').value = selDateStr;
     document.getElementById('timeSlider').value = selMin;
     updateLegend();
@@ -4029,86 +4177,14 @@
       if (resp.ok) builtInPois = await resp.json();
     } catch (_) {}
 
-    // Load bundled USGS 10m-derived elevation grid for height-scaled wind & bushwalk elevation
-    try {
-      const demResp = await fetch('./palau_dem.bin.gz');
-      if (demResp.ok) {
-        const demBlob = await demResp.blob();
-        const ds = new DecompressionStream('gzip');
-        const demBuf = await new Response(demBlob.stream().pipeThrough(ds)).arrayBuffer();
-        WX.loadElevationBuffer(demBuf);
-      }
-    } catch (_) {}
-
-    // Restore OPFS pinned packs
-    try {
-      const root = await navigator.storage.getDirectory();
-      const files = [];
-      for await (const [name, handle] of root.entries()) {
-        const lo = name.toLowerCase();
-        if (handle.kind === 'file' && (lo.endsWith('.ppack') || lo.endsWith('.ptiles'))) {
-          files.push(await handle.getFile());
-        }
-      }
-      const coreFiles = files.filter((f) => f.name.toLowerCase().endsWith('.ppack'));
-      const tileFiles = files.filter((f) => f.name.toLowerCase().endsWith('.ptiles'));
-      const validCores = [];
-      for (const f of coreFiles) {
-        try {
-          const info = await peekCoreMeta(f);
-          validCores.push({ file: f, info });
-          loadedPacks.set(f.name, { filename: f.name, kind: 'core', name: info.name, size: f.size, pinned: true, file: f });
-        } catch (err) {
-          console.warn('Skipped corrupt OPFS pack:', f.name, err);
-        }
-      }
-      if (validCores.length > 0) {
-        let savedCore = null;
-        try { savedCore = localStorage.getItem('palau_active_core_v1'); } catch (_) {}
-        const chosen = validCores.find((c) => c.file.name === savedCore)
-          || validCores.find((c) => c.info.magic === 'PPACK002' && c.file.name.toLowerCase().includes('palau'))
-          || validCores.find((c) => c.info.magic === 'PPACK002')
-          || validCores[0];
-        const mine = validCores.filter((c) => RG.ofName(`${c.file.name} ${c.info.name}`) === RG.cur().id);
-        const pick = mine.includes(chosen) ? chosen : mine[0];
-        if (pick) await loadCorePPack(pick.file, true, true); else jumpPreset('full');
-      }
-      for (const f of tileFiles) {
-        try {
-          await loadTilePack(f, true);
-        } catch (err) {
-          console.warn('Skipped corrupt OPFS pack:', f.name, err);
-        }
-      }
-    } catch (_) {}
+    await loadRegionAssets();
+    await restorePacks();
 
     if (loadedPacks.size === 0) {
       document.getElementById('appStatus').textContent = 'Ready · Load .ppack core & .ptiles basemaps';
       }
     uiFirstRun();
 
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    }
-
-    // Load precomputed Mac 2D Navier-Stokes Wind CFD Atlas (offline-cached)
-    try {
-      const resp = await fetch('./palau_wind_atlas.bin.gz');
-      if (resp.ok) {
-        let buf;
-        if (typeof DecompressionStream === 'function' && resp.body) {
-          buf = await new Response(resp.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-        } else {
-          buf = await resp.arrayBuffer();
-        }
-        if (WX && WX.loadWindAtlasBuffer) {
-          WX.loadWindAtlasBuffer(buf);
-          weekCache = null;
-        }
-      }
-    } catch (err) {
-      console.warn('Wind CFD atlas load skipped:', err);
-    }
 
     setShowSqualls(showSqualls);
     setTimelineMode(timelineMode);

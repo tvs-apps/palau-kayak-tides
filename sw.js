@@ -1,4 +1,4 @@
-const CACHE_NAME = 'palau-flow-app-v22';
+const CACHE_NAME = 'palau-flow-app-v23';
 const ASSETS = [
   './',
   './index.html',
@@ -14,19 +14,30 @@ const ASSETS = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  // 'reload' skips the browser's own cache, so an update never saves stale files
+  e.waitUntil(caches.open(CACHE_NAME)
+    .then((c) => c.addAll(ASSETS.map((a) => new Request(a, { cache: 'reload' }))))
+    .then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+    caches.keys()
+      .then((ks) => Promise.all(ks.filter((k) => k.startsWith('palau-flow-app-') && k !== CACHE_NAME).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
 self.addEventListener('fetch', (e) => {
-  // Network-first for live Open-Meteo API calls, cache-first for offline PWA assets
-  if (e.request.url.includes('open-meteo.com')) {
-    e.respondWith(fetch(e.request));
-    return;
-  }
-  e.respondWith(caches.match(e.request).then((r) => r || fetch(e.request)));
+  // Forecasts and searches go straight to the network; app files come from the phone first
+  if (e.request.method !== 'GET' || new URL(e.request.url).origin !== self.location.origin) return;
+  e.respondWith(caches.open(CACHE_NAME).then(async (c) => {
+    const hit = await c.match(e.request, { ignoreSearch: true });
+    if (hit) return hit;
+    try {
+      return await fetch(e.request);
+    } catch (err) {
+      const page = e.request.mode === 'navigate' && await c.match('./index.html');
+      if (page) return page;
+      throw err;
+    }
+  }));
 });
