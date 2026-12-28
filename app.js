@@ -2897,7 +2897,7 @@
     e.target.value = '';
   });
 
-  // ===== v20 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
+  // ===== v21 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
   const $ = (id) => document.getElementById(id);
   const sheet = $('hudBottom');
   let nDays = [1, 3, 5].includes(Number(localStorage.getItem('paddle_days'))) ? Number(localStorage.getItem('paddle_days')) : 3;
@@ -3252,7 +3252,7 @@
     const p = wxAt(a, sampleAt(a, utc, wc, ws)), later = sampleAt(a, utc + 900000, wc, ws);
     const d = new Date(utc + RG.off(utc));
     $('placeName').textContent = a.label;
-    const rating = assess(p);
+    const rating = p.kt === null ? null : assess(p); // no water data, no rating
     $('placeSub').innerHTML = !H ? `No ${reg.name} pack · More → Offline packs`
       : `${rating ? `<b style="color:${RATING_COL[rating.level]}">● ${RATING[rating.level]}${isOffshore(p) ? ' offshore' : ''}</b> · ` : ''}${WK_DAYS[d.getUTCDay()]} ${d.getUTCDate()} ${hm(utc)} ${reg.abbr}`;
     const set = (id, v) => { $(id).textContent = v; };
@@ -3273,7 +3273,7 @@
       nav = `${U.dist(m)} @ ${Math.round(window.PalauRouteEngine.bearingDeg(gpsPt.lat, gpsPt.lon, a.lat, a.lon))}°`;
     }
     $('infoList').innerHTML =
-      `<div class="wide"><i>Paddle rating (coloured line under the wind graph)</i>${rating ? `<b style="color:${RATING_COL[rating.level]}">${RATING[rating.level]}</b>${rating.why.length ? ': ' + rating.why.join(', ') : ': within all limits'}` : 'No forecast for this time'}${launchNear(a.lat, a.lon) ? '' : '<br><small>Offshore wind not checked here. Set a launch point.</small>'}</div>` +
+      `<div class="wide"><i>Paddle rating (coloured line under the wind graph)</i>${rating ? `<b style="color:${RATING_COL[rating.level]}">${RATING[rating.level]}</b>${rating.why.length ? ': ' + rating.why.join(', ') : ': within all limits'}` : p.kt === null ? 'No water data here, so no rating. Tap on the water.' : 'No forecast for this time'}${launchNear(a.lat, a.lon) ? '' : '<br><small>Offshore wind not checked here. Set a launch point.</small>'}</div>` +
       `<div class="wide"><i>Rain</i>${rainSummary(sr, utc)}</div>` +
       cell('Best paddle window', bestWindow(sr, sun)) +
       cell('Daylight', `${hm(sun[0])} – ${hm(sun[1])}`) +
@@ -3814,6 +3814,204 @@
     $('sheetBody').scrollTop = 0;
   });
   renderLimits();
+
+  // ===== Smart search: pins, routes, places, coordinates (offline), OpenStreetMap (online) =====
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const norm = (s) => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f'’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const KINDS_TEXT = { pin: ['📍', 'My pin'], route: ['➤', 'Saved route'], launch: ['🚩', 'Launch point'], area: ['🗺', 'Area'], poi: ['★', 'Place'], coord: ['⌖', 'Coordinates'], web: ['🌐', 'OpenStreetMap'],
+    ramp: ['🛶', 'Boat ramp'], marina: ['⚓', 'Marina'], pier: ['⚓', 'Jetty'], lighthouse: ['🗼', 'Lighthouse'], beach: ['🏖', 'Beach'], bay: ['🌊', 'Bay'], strait: ['🌊', 'Strait'], cape: ['⛰', 'Cape'], peninsula: ['⛰', 'Peninsula'], reef: ['🪸', 'Reef'], island: ['🏝', 'Island'], town: ['🏘', 'Town'], locality: ['📌', 'Locality'], river: ['〰', 'River'] };
+  const ALIAS = { ramp: 'boat ramp slipway launch', pier: 'jetty pier wharf', cape: 'cape point head', camp: 'camp campsite', dock: 'dock launch', pass: 'pass channel' };
+  const regionAt = (lat) => (lat < 0 ? 'tas' : 'palau');
+  let searchIndex = [], shown = [], webHits = [];
+
+  function buildIndex() {
+    const out = [];
+    const add = (name, kind, lat, lon, extra, more) => {
+      if (!name || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+      const label = (KINDS_TEXT[kind] || KINDS_TEXT.poi)[1];
+      out.push({ name, kind, lat, lon, region: regionAt(lat), n: norm(name), extra: norm(`${label} ${ALIAS[kind] || ''} ${extra || ''}`), ...more });
+    };
+    for (const p of userPins) add(p.name, 'pin', p.lat, p.lon, `${p.cat} ${ALIAS[p.cat] || ''} ${p.group || ''} ${p.note || ''}`);
+    for (const r of savedRoutes) if (r.points && r.points[0]) add(r.name, 'route', r.points[0].lat, r.points[0].lon, '', { route: r });
+    for (const [id, L] of Object.entries(uiLaunches || {})) add(`My launch (${RG.LIST[id].name})`, 'launch', L.lat, L.lon);
+    for (const reg of Object.values(RG.LIST)) for (const [k, p] of Object.entries(reg.presets)) if (k !== 'full') add(p.name, 'area', p.lat, p.lon);
+    for (const p of builtInPois) add(p.name, 'poi', p.lat, p.lon, `${p.cat} ${ALIAS[p.cat] || ''}`);
+    for (const list of Object.values(window.PADDLE_PLACES || {})) for (const [name, kind, lat, lon] of list) add(name, kind, lat, lon);
+    searchIndex = out;
+  }
+
+  // Allows one typing mistake in words of 4+ letters, two in words of 8+
+  function close(a, b) {
+    const max = a.length >= 8 ? 2 : a.length >= 4 ? 1 : 0;
+    if (!max || Math.abs(a.length - b.length) > max + 3) return false;
+    let prev = Array.from({ length: b.length + 1 }, (_, j) => j), best = a.length;
+    for (let i = 1; i <= a.length; i++) {
+      const row = [i];
+      for (let j = 1; j <= b.length; j++) row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = row;
+    }
+    for (const v of prev.slice(Math.max(0, a.length - max))) best = Math.min(best, v);
+    return best <= max;
+  }
+  function score(it, q, words) {
+    if (it.n === q) return 0;
+    if (it.n.startsWith(q)) return 1;
+    const parts = it.n.split(' ');
+    if (words.every((w) => parts.some((p) => p.startsWith(w)))) return 2;
+    if (it.n.includes(q)) return 3;
+    const extra = it.extra.split(' ');
+    if (words.every((w) => parts.some((p) => p.startsWith(w)) || extra.some((p) => p.startsWith(w)))) return 4;
+    if (words.every((w) => parts.some((p) => p[0] === w[0] && close(w, p)))) return 5;
+    return -1;
+  }
+  function refPoint() {
+    if (gpsPt && inRegion(gpsPt)) return gpsPt;
+    const [lon, lat] = mercToLonLat(view.cx, view.cy);
+    return { lat, lon };
+  }
+  const recent = () => readJson('paddle_recent_v1', []);
+  function runSearch() {
+    const raw = $('searchInput').value.trim(), q = norm(raw), words = q.split(' '), ref = refPoint();
+    const dist = (it) => window.PalauRouteEngine.haversineM(ref.lat, ref.lon, it.lat, it.lon);
+    const coord = raw.match(/^(-?\d{1,2}(?:\.\d+)?)[,\s]+(-?\d{1,3}(?:\.\d+)?)$/);
+    let hits, title = '';
+    if (coord && Math.abs(+coord[1]) <= 90 && Math.abs(+coord[2]) <= 180) {
+      hits = [{ name: `${(+coord[1]).toFixed(5)}, ${(+coord[2]).toFixed(5)}`, kind: 'coord', lat: +coord[1], lon: +coord[2], region: regionAt(+coord[1]) }];
+    } else if (!q) {
+      const mine = searchIndex.filter((i) => i.kind === 'pin' || i.kind === 'launch' || i.kind === 'route').sort((a, b) => dist(a) - dist(b));
+      hits = [...recent(), ...mine].filter((v, i, all) => all.findIndex((o) => o.name === v.name && o.lat === v.lat) === i).slice(0, 25);
+      title = hits.length ? 'Recent and saved' : 'Type a place, pin, "boat ramp", or coordinates.';
+    } else {
+      const bonus = { pin: -0.5, route: -0.4, launch: -0.4 };
+      hits = searchIndex.map((it) => ({ it, s: score(it, q, words) })).filter((x) => x.s >= 0)
+        .map((x) => ({ ...x, key: x.s + (bonus[x.it.kind] || 0), d: dist(x.it) }))
+        .sort((a, b) => a.key - b.key || a.d - b.d).slice(0, 40).map((x) => x.it);
+      if (!hits.length) title = 'Nothing saved on this phone matches.';
+    }
+    shown = [...hits, ...webHits];
+    $('searchResults').innerHTML = (title ? `<p>${esc(title)}</p>` : '') + shown.map((r, i) => {
+      const [icon, label] = KINDS_TEXT[r.kind] || KINDS_TEXT.poi, m = dist(r);
+      return `<div class="hit"><button data-go="${i}"><span>${icon}</span><div><b>${esc(r.name)}</b><small>${label} · ${RG.LIST[r.region].name}${r.region === RG.cur().id ? ` · ${U.dist(m)}` : ''}${r.detail ? ` · ${esc(r.detail)}` : ''}</small></div></button><button data-add="${i}" aria-label="Add to route">+ Route</button></div>`;
+    }).join('') + (q && !coord ? '<button id="webSearch" class="btn">Search online (OpenStreetMap)</button>' : '') + (webHits.length ? '<p>Online results © OpenStreetMap contributors</p>' : '');
+  }
+  async function searchOnline() {
+    const b = $('webSearch'), q = $('searchInput').value.trim();
+    if (!navigator.onLine) { b.textContent = 'No signal. Online search needs internet.'; return; }
+    b.textContent = 'Searching…';
+    try {
+      const [w, s, e, n] = RG.cur().bbox;
+      const res = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&bounded=1&viewbox=${w},${n},${e},${s}&q=${encodeURIComponent(q)}`);
+      if (!res.ok) throw new Error(res.status);
+      webHits = (await res.json()).map((h) => ({ name: h.name || h.display_name.split(',')[0], detail: h.display_name.split(',').slice(1, 3).join(',').trim(), kind: 'web', lat: +h.lat, lon: +h.lon, region: regionAt(+h.lat) }));
+      runSearch();
+      if (!webHits.length) $('webSearch').textContent = `No online results in ${RG.cur().name}`;
+    } catch (_) { b.textContent = 'Online search failed. Try again.'; }
+  }
+  // Land places get their conditions from the closest water within 1.5 km
+  function nearestWater(lat, lon) {
+    const [mx, my] = lonLatToMerc(lon, lat), k = 1 / Math.cos(lat * Math.PI / 180);
+    if (isLand(mx, my) !== true) return null;
+    for (let r = 50; r <= 1500; r += 50) {
+      for (let deg = 0; deg < 360; deg += 15) {
+        const x = mx + Math.sin(deg * Math.PI / 180) * r * k, y = my + Math.cos(deg * Math.PI / 180) * r * k;
+        if (isLand(x, y) === false) return { mx: x, my: y, away: r };
+      }
+    }
+    return null;
+  }
+  async function goTo(r, addRoute) {
+    $('searchDlg').classList.remove('show');
+    $('searchInput').blur();
+    const keep = { name: r.name, kind: r.kind, lat: r.lat, lon: r.lon, region: r.region, route: r.route };
+    try { localStorage.setItem('paddle_recent_v1', JSON.stringify([keep, ...recent().filter((o) => o.name !== r.name || o.lat !== r.lat)].slice(0, 8))); } catch (_) {}
+    if (r.region !== RG.cur().id) await switchRegion(r.region);
+    let [mx, my] = lonLatToMerc(r.lon, r.lat);
+    view.cx = mx; view.cy = my; view.mpp = 12; gpsFollow = false; clampView();
+    if (r.kind === 'route' && r.route) {
+      routePoints = r.route.points.map((p) => ({ lat: p.lat, lon: p.lon }));
+      setTab('route'); recomputeRoute(false); renderStaticLayers();
+      return;
+    }
+    if (addRoute) {
+      setTab('route');
+      routePoints.push({ lat: r.lat, lon: r.lon, name: r.name });
+      recomputeRoute(false); renderStaticLayers();
+      return;
+    }
+    const water = nearestWater(r.lat, r.lon);
+    let lat = r.lat, lon = r.lon, label = r.name;
+    if (water) { mx = water.mx; my = water.my; [lon, lat] = mercToLonLat(mx, my); label = `${r.name} · water ${water.away} m away`; }
+    else if (isLand(mx, my)) label = `${r.name} · on land`;
+    tapPt = { mx, my, lat, lon, poi: { name: label, lat, lon, cat: 'custom' } };
+    setTab('now'); setSnap('half'); renderStaticLayers();
+  }
+  $('searchBtn').addEventListener('click', () => {
+    webHits = []; buildIndex();
+    $('searchDlg').classList.add('show');
+    $('searchInput').value = '';
+    runSearch();
+    $('searchInput').focus();
+  });
+  let typing = 0;
+  $('searchInput').addEventListener('input', () => { webHits = []; clearTimeout(typing); typing = setTimeout(runSearch, 120); });
+  $('searchClose').addEventListener('click', () => $('searchDlg').classList.remove('show'));
+  $('searchResults').addEventListener('click', (e) => {
+    if (e.target.closest('#webSearch')) { searchOnline(); return; }
+    const b = e.target.closest('button[data-go], button[data-add]');
+    if (b) goTo(shown[Number(b.dataset.go ?? b.dataset.add)], b.dataset.add !== undefined);
+  });
+
+  // ===== Setup checklist =====
+  const PACK_FILES = { palau: 'palau_full_50m.ppack (whole area) or palau_50m_core.ppack (smaller)', tas: 'tasmania_bass_150m.ppack' };
+  async function renderSetup() {
+    const packs = [...loadedPacks.values()];
+    const row = (ok, title, text, action, label, optional) => `<div class="check"><span class="${ok ? 'ok' : optional ? 'opt' : 'no'}">${ok ? '✓' : optional ? '○' : '!'}</span><div><b>${title}</b><small>${text}</small></div>${action ? `<button class="btn sm" data-setup="${action}">${label}</button>` : ''}</div>`;
+    let protectedStore = false;
+    try { protectedStore = await navigator.storage.persisted(); } catch (_) {}
+    const installed = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+    const offline = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+    let html = '<h3>This phone</h3>' +
+      row(installed, 'On your Home Screen', installed ? 'Opened as an app.' : 'In Safari tap Share, then Add to Home Screen. Then load your files inside that app, as it keeps its own storage.') +
+      row(offline, 'Opens without signal', offline ? 'The app is saved for offline use.' : 'Close and reopen once while online.') +
+      row(protectedStore, 'Storage protected', protectedStore ? 'The phone should keep your files.' : 'Ask the phone not to clear your files.', protectedStore ? '' : 'persist', 'Ask', true);
+    for (const reg of Object.values(RG.LIST)) {
+      const core = packs.find((p) => p.kind === 'core' && RG.ofName(`${p.filename} ${p.name}`) === reg.id);
+      const tiles = packs.filter((p) => p.kind === 'tiles' && RG.ofName(`${p.filename} ${p.name}`) === reg.id).length;
+      const at = WX.fetchedAt(reg.id), age = at ? (Date.now() - at) / 3600000 : null;
+      const places = ((window.PADDLE_PLACES || {})[reg.id] || []).length;
+      html += `<h3>${reg.name}</h3>` +
+        row(core && core.pinned, 'Tides and currents', core ? `${esc(core.filename)}${core.pinned ? ' saved on this phone' : ' loaded for now only. Load it again with "Pin to App Storage" ticked.'}` : `Load ${PACK_FILES[reg.id]} from Files.`, core && core.pinned ? '' : 'packs', 'Load') +
+        row(tiles > 0, 'Map backgrounds', tiles ? `${tiles} loaded.` : 'Optional .ptiles files (satellite, topo).', tiles ? '' : 'packs', 'Load', true) +
+        row(age !== null && age < 12, 'Forecast', age === null ? 'Not downloaded.' : age < 1 ? 'Under 1 h old.' : `${Math.round(age)} h old.`, 'wx:' + reg.id, age === null ? 'Get' : 'Update') +
+        row(places > 0, 'Place names for search', places ? `${places.toLocaleString()} places, work offline.` : 'Pins and built-in places only.', '', '', true) +
+        row(!!(uiLaunches || {})[reg.id], 'Launch point', (uiLaunches || {})[reg.id] ? 'Set. Offshore wind is checked near it.' : 'Tap your launch on the map, swipe up, "Set as launch point".', '', '', true);
+    }
+    $('setupList').innerHTML = html;
+  }
+  function openSetup() { $('setupDlg').classList.add('show'); renderSetup(); }
+  function uiFirstRun() {
+    const have = (id) => [...loadedPacks.values()].some((p) => p.kind === 'core' && RG.ofName(`${p.filename} ${p.name}`) === id);
+    let seen = false;
+    try { seen = !!localStorage.getItem('paddle_setup_seen'); } catch (_) {}
+    if (loadedPacks.size === 0 || (!seen && !Object.keys(RG.LIST).every(have))) openSetup();
+  }
+  $('mSetup').addEventListener('click', openSetup);
+  $('setupClose').addEventListener('click', () => {
+    $('setupDlg').classList.remove('show');
+    try { localStorage.setItem('paddle_setup_seen', '1'); } catch (_) {}
+  });
+  $('setupList').addEventListener('click', async (e) => {
+    const b = e.target.closest('[data-setup]');
+    if (!b) return;
+    const [act, id] = b.dataset.setup.split(':');
+    if (act === 'packs') { $('setupDlg').classList.remove('show'); $('btnPacks').click(); }
+    if (act === 'persist') { try { await navigator.storage.persist(); } catch (_) {} renderSetup(); }
+    if (act === 'wx') {
+      b.textContent = '…';
+      try { await WX.fetchOpenMeteo(7, () => {}, id); series = null; updateWxBadges(); renderWxAges(); uiRefresh(); renderSetup(); }
+      catch (_) { b.textContent = 'No signal'; }
+    }
+  });
   // --- Boot Sequence ---
   async function boot() {
     document.getElementById('datePicker').value = selDateStr;
@@ -3886,8 +4084,8 @@
 
     if (loadedPacks.size === 0) {
       document.getElementById('appStatus').textContent = 'Ready · Load .ppack core & .ptiles basemaps';
-      packModal.classList.add('show');
-    }
+      }
+    uiFirstRun();
 
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
