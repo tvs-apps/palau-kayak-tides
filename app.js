@@ -2903,7 +2903,7 @@
     e.target.value = '';
   });
 
-  // ===== v22 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
+  // ===== v23 Paddle UI: region switch, bottom sheet, location timeline, paddle mode =====
   const $ = (id) => document.getElementById(id);
   const sheet = $('hudBottom');
   let nDays = [1, 3, 5].includes(Number(localStorage.getItem('paddle_days'))) ? Number(localStorage.getItem('paddle_days')) : 3;
@@ -4157,6 +4157,205 @@
       catch (_) { b.textContent = 'No signal'; }
     }
   });
+  // ===== Tide check: compare the model with official tide tables =====
+  const TIDE_STATIONS = {
+    palau: [{ id: 'malakal', name: 'Malakal Harbor', lat: 7.3333, lon: 134.4667, noaa: '1841367' }],
+    tas: [
+      { id: 'hobart', name: 'Hobart', lat: -42.881, lon: 147.337 },
+      { id: 'springbay', name: 'Spring Bay', lat: -42.546, lon: 147.933 },
+      { id: 'lowhead', name: 'Low Head', lat: -41.058, lon: 146.788 },
+      { id: 'devonport', name: 'Devonport', lat: -41.170, lon: 146.368 },
+      { id: 'burnie', name: 'Burnie', lat: -41.048, lon: 145.915 },
+      { id: 'stanley', name: 'Stanley', lat: -40.766, lon: 145.305 },
+    ],
+  };
+  const BOM_TABLES = 'https://www.bom.gov.au/oceanography/projects/ntc/tas_tide_tables.shtml';
+  const tcRead = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (_) { return d; } };
+  const tcSave = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (_) { return false; } };
+  const tcStation = () => TIDE_STATIONS[RG.cur().id].find((s) => s.id === $('tcStation').value) || TIDE_STATIONS[RG.cur().id][0];
+  const tcHm = (utc) => { const d = new Date(utc + RG.off(utc)); return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`; };
+  const tcDay = (dateStr, plus = 0) => { const [y, m, d] = dateStr.split('-').map(Number); return RG.toUtc(Date.UTC(y, m - 1, d + plus)); };
+  const tcDateStr = (utc) => new Date(utc + RG.off(utc)).toISOString().slice(0, 10);
+
+  // The model point for a station: the nearest water cell within about 2 km
+  function tcSpot(st) {
+    if (!H) return null;
+    const [cx, cy] = lonLatToMerc(st.lon, st.lat);
+    const [x0, y0, x1, y1] = H.mercBounds;
+    const wc = new Float64Array(curWc.length), ws = new Float64Array(curWs.length);
+    computeWeightsAtUtcMs(Date.now(), wc, ws);
+    let first = null;
+    for (let r = 0; r <= 2000; r += 200) {
+      for (let a = 0; a < (r ? 12 : 1); a++) {
+        const mx = cx + r * Math.cos(a * Math.PI / 6), my = cy + r * Math.sin(a * Math.PI / 6);
+        if (mx < x0 || mx > x1 || my < y0 || my > y1) continue;
+        first = first || { mx, my };
+        const fl = sampleFlowMercAtWeights(mx, my, wc, ws);
+        if (fl && fl[2] > 0) return { mx, my };
+      }
+    }
+    return first;
+  }
+
+  // Highs and lows from the model between two instants
+  function tcModel(spot, from, to) {
+    const wc = new Float64Array(curWc.length), ws = new Float64Array(curWs.length);
+    const step = 360000, pts = [];
+    for (let t = from; t <= to; t += step) {
+      computeWeightsAtUtcMs(t, wc, ws);
+      pts.push(sampleEtaMsl(spot.mx, spot.my, wc, ws) + (H.mllwOffset || 0));
+    }
+    const out = [];
+    for (let i = 1; i < pts.length - 1; i++) {
+      const a = pts[i - 1], b = pts[i], c = pts[i + 1];
+      const type = b > a && b >= c ? 'H' : b < a && b <= c ? 'L' : '';
+      if (!type) continue;
+      const k = a - 2 * b + c, shift = k ? 0.5 * (a - c) / k : 0;
+      out.push({ t: from + (i + shift) * step, v: b - 0.25 * (a - c) * shift, type });
+    }
+    return out;
+  }
+
+  // Typed text such as "04:42 1.67, 1159 0.55" becomes official highs and lows for the date
+  function tcParse(text, dateStr, addHour) {
+    const re = /(\d{1,2})[:.h]?(\d{2})\s*(am|pm)?\s*[ ,\t]\s*(-?\d*\.?\d+)/gi;
+    const out = [];
+    let m;
+    while ((m = re.exec(text))) {
+      let h = Number(m[1]);
+      const min = Number(m[2]), ap = (m[3] || '').toLowerCase();
+      if (ap) h = (h % 12) + (ap === 'pm' ? 12 : 0);
+      if (h > 23 || min > 59) continue;
+      out.push({ t: tcDay(dateStr) + (h * 60 + min + (addHour ? 60 : 0)) * 60000, v: Number(m[4]) });
+    }
+    out.sort((a, b) => a.t - b.t);
+    out.forEach((e, i) => { const n = out[i + 1] || out[i - 1]; e.type = n ? (e.v > n.v ? 'H' : 'L') : ''; });
+    return out;
+  }
+
+  function tcCompare(official, model, sameDatum) {
+    const rows = official.map((o) => {
+      let best = null;
+      for (const m of model) {
+        if (o.type && m.type !== o.type) continue;
+        if (Math.abs(m.t - o.t) <= 4 * 3600000 && (!best || Math.abs(m.t - o.t) < Math.abs(best.t - o.t))) best = m;
+      }
+      return { o, m: best };
+    });
+    // Tasmanian tables use a different zero, so compare heights after removing the average difference
+    const pairs = rows.filter((r) => r.m);
+    const offset = sameDatum || !pairs.length ? 0 : pairs.reduce((s, r) => s + r.m.v - r.o.v, 0) / pairs.length;
+    const useHeight = sameDatum || pairs.length > 1;
+    for (const r of rows) {
+      if (!r.m) { r.level = 2; continue; }
+      r.min = Math.round((r.m.t - r.o.t) / 60000);
+      r.dv = useHeight ? r.m.v - offset - r.o.v : null;
+      const tl = Math.abs(r.min) <= 20 ? 0 : Math.abs(r.min) <= 45 ? 1 : 2;
+      const hl = r.dv === null || Math.abs(r.dv) <= 0.15 ? 0 : Math.abs(r.dv) <= 0.3 ? 1 : 2;
+      r.level = Math.max(tl, hl);
+    }
+    return { rows, offset };
+  }
+
+  const TC_MARK = ['<b class="tcOk">✓</b>', '<b class="tcWarn">!</b>', '<b class="tcBad">✕</b>'];
+  const tcSigned = (n, d = 0) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toFixed(d)}`;
+
+  function renderTideCheck() {
+    const st = tcStation(), date = $('tcDate').value, noaa = !!st.noaa;
+    $('tcNoaa').style.display = noaa ? '' : 'none';
+    $('tcManual').style.display = noaa ? 'none' : '';
+    $('tcMonth').innerHTML = '';
+    $('tcMonthRow').style.display = noaa ? '' : 'none';
+    const spot = tcSpot(st);
+    if (!spot) { $('tcResult').innerHTML = `<p>${st.name} is outside the pack in use (${esc(activeCoreFilename || 'none loaded')}). Switch packs under More.</p>`; return; }
+    let official = [];
+    if (noaa) {
+      const saved = tcRead(`paddle_noaa_${st.noaa}`, null);
+      if (saved) official = saved.pred.filter((p) => tcDateStr(p[0]) === date).map((p) => ({ t: p[0], v: p[1], type: p[2] }));
+      $('tcGet').textContent = saved ? `Official tides saved to ${saved.until}. Update` : 'Get official tides (needs signal)';
+    } else {
+      official = tcParse($('tcText').value, date, $('tcHour').checked);
+    }
+    const model = tcModel(spot, tcDay(date) - 4 * 3600000, tcDay(date, 1) + 4 * 3600000);
+    const unit = U.s('height', 1).replace(/[\d.]+\s*/, '');
+    const inDay = model.filter((m) => tcDateStr(m.t) === date);
+    if (!official.length) {
+      $('tcResult').innerHTML = `<p>${noaa ? 'No official tides saved for this date.' : 'Type the official tides above to compare.'} The app predicts:</p>` +
+        inDay.map((m) => `<div class="tcRow"><span>${m.type === 'H' ? 'High' : 'Low'}</span><span>${tcHm(m.t)}</span><span>${U.s('height', m.v)}</span></div>`).join('');
+      return;
+    }
+    const { rows, offset } = tcCompare(official, model, noaa);
+    const bad = rows.filter((r) => r.level === 2).length, warn = rows.filter((r) => r.level === 1).length;
+    const late = rows.every((r) => r.m && r.min > -90 && r.min < -35) || rows.every((r) => r.m && r.min > 35 && r.min < 90);
+    $('tcResult').innerHTML =
+      `<p class="tcVerdict">${bad ? `✕ ${bad} of ${rows.length} tides do not match` : warn ? `! ${warn} of ${rows.length} tides are a little off` : `✓ All ${rows.length} tides match`}</p>` +
+      `<div class="tcRow tcHead"><span></span><span>Official</span><span>App</span><span>Difference</span></div>` +
+      rows.map((r) => `<div class="tcRow"><span>${TC_MARK[r.level]} ${r.o.type === 'H' ? 'High' : r.o.type === 'L' ? 'Low' : ''}</span>` +
+        `<span>${tcHm(r.o.t)}<small>${U.s('height', r.o.v)}</small></span>` +
+        (r.m ? `<span>${tcHm(r.m.t)}<small>${U.s('height', r.m.v)}</small></span><span>${tcSigned(r.min)} min<small>${r.dv === null ? '' : `${tcSigned(parseFloat(U.s('height', r.dv)), 2)} ${unit}`}</small></span>`
+          : '<span>none</span><span></span>') + '</div>').join('') +
+      (!noaa && offset ? `<p>Heights are compared after removing a ${U.s('height', Math.abs(offset))} difference in zero level.</p>` : '') +
+      (late && !noaa ? '<p><b>Every time is about an hour out.</b> Try the "add 1 hour" box, or untick it: the table may be in standard time.</p>' : '');
+  }
+
+  function tcCheckMonth() {
+    const st = tcStation(), saved = tcRead(`paddle_noaa_${st.noaa}`, null), spot = tcSpot(st);
+    if (!saved || !spot) { $('tcMonth').innerHTML = '<p>Get the official tides first.</p>'; return; }
+    const from = tcDay($('tcDate').value), to = tcDay($('tcDate').value, 30);
+    const official = saved.pred.filter((p) => p[0] >= from && p[0] < to).map((p) => ({ t: p[0], v: p[1], type: p[2] }));
+    if (!official.length) { $('tcMonth').innerHTML = '<p>No saved official tides for those dates.</p>'; return; }
+    const { rows } = tcCompare(official, tcModel(spot, from - 4 * 3600000, to + 4 * 3600000), true);
+    const paired = rows.filter((r) => r.m);
+    const avg = (f) => paired.reduce((s, r) => s + f(r), 0) / Math.max(1, paired.length);
+    const flagged = [...new Set(rows.filter((r) => r.level === 2).map((r) => tcDateStr(r.o.t)))];
+    $('tcMonth').innerHTML = `<p class="tcVerdict">${rows.filter((r) => r.level === 0).length} of ${rows.length} tides match, ${rows.filter((r) => r.level === 1).length} a little off, ${rows.filter((r) => r.level === 2).length} do not match</p>` +
+      `<p>Typical difference: ${Math.round(avg((r) => Math.abs(r.min)))} min and ${U.s('height', avg((r) => Math.abs(r.dv)))}.</p>` +
+      (flagged.length ? '<p>Days to look at (tap one):</p>' + flagged.map((d) => `<button class="btn sm" data-tcday="${d}">${d.slice(5)}</button>`).join(' ') : '');
+  }
+
+  async function tcDownload() {
+    const st = tcStation(), b = $('tcGet');
+    b.textContent = 'Getting…';
+    try {
+      const ymd = (ms) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, '');
+      const end = Date.now() + 400 * 86400000;
+      const url = 'https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?product=predictions&datum=MLLW&units=metric&time_zone=gmt&interval=hilo&format=json' +
+        `&station=${st.noaa}&begin_date=${ymd(Date.now() - 30 * 86400000)}&end_date=${ymd(end)}`;
+      const json = await (await fetch(url)).json();
+      const pred = json.predictions.map((p) => [Date.parse(p.t.replace(' ', 'T') + 'Z'), Number(p.v), p.type]);
+      if (!pred.length || !tcSave(`paddle_noaa_${st.noaa}`, { until: new Date(end).toISOString().slice(0, 10), pred })) throw new Error('not saved');
+      renderTideCheck();
+    } catch (err) {
+      console.warn('NOAA tides failed:', err);
+      b.textContent = 'Could not get them. Tap to retry with signal';
+    }
+  }
+
+  const tcKey = () => `paddle_tide_typed_${tcStation().id}_${$('tcDate').value}`;
+  function tcLoadTyped() {
+    const saved = tcRead(tcKey(), null);
+    $('tcText').value = saved ? saved.text : '';
+    if (saved) $('tcHour').checked = saved.addHour;
+    renderTideCheck();
+  }
+  $('mTide').addEventListener('click', () => {
+    const list = TIDE_STATIONS[RG.cur().id];
+    $('tcStation').innerHTML = list.map((s) => `<option value="${s.id}">${s.name}</option>`).join('');
+    $('tcDate').value = selDateStr;
+    $('tcDlg').classList.add('show');
+    tcLoadTyped();
+  });
+  $('tcClose').addEventListener('click', () => $('tcDlg').classList.remove('show'));
+  $('tcStation').addEventListener('change', tcLoadTyped);
+  $('tcDate').addEventListener('change', () => { if ($('tcDate').value) tcLoadTyped(); });
+  for (const id of ['tcText', 'tcHour']) $(id).addEventListener('input', () => { tcSave(tcKey(), { text: $('tcText').value, addHour: $('tcHour').checked }); renderTideCheck(); });
+  $('tcGet').addEventListener('click', tcDownload);
+  $('tcMonthBtn').addEventListener('click', tcCheckMonth);
+  $('tcMonth').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-tcday]');
+    if (b) { $('tcDate').value = b.dataset.tcday; tcLoadTyped(); $('tcDate').scrollIntoView(); }
+  });
+
   // --- Boot Sequence ---
   async function boot() {
     if ('serviceWorker' in navigator) {

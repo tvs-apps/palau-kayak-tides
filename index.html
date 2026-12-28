@@ -299,7 +299,7 @@
   .chkRow { font-size: 12.5px; display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin: 8px 0; line-height: 1.35; }
   .chkRow input[type="checkbox"] { width: 18px; height: 18px; margin-top: 1px; flex-shrink: 0; }
 
-  /* ===== v22 Paddle UI ===== */
+  /* ===== v23 Paddle UI ===== */
   :root { --region: #2dd4bf; --hud-bot-h: 230px; }
   :root[data-region="tas"] { --region: #fb923c; }
   #hudTop, #legacyDock, #tapCard, #gpsPill, #popBackdrop, #popMode, #popMap, #popTools { display: none !important; }
@@ -444,6 +444,17 @@
   .pickRegion { font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
   #packPick .pick { display: block; width: 100%; text-align: left; margin: 0 0 6px; padding: 9px 12px; }
   #packPick .pick small { display: block; font-weight: 400; opacity: .8; font-size: 11.5px; }
+  #tcDlg p { font-size: 13px; margin: 8px 0; }
+  #tcDlg a { color: #38bdf8; }
+  .tcPick { display: flex; gap: 8px; margin: 10px 0; }
+  .tcPick > * { flex: 1; min-width: 0; font-size: 16px; padding: 8px; border-radius: 10px; background: #0b2233; color: #e6f4fb; border: 1px solid var(--border); }
+  #tcGet { width: 100%; }
+  #tcText { width: 100%; box-sizing: border-box; font-size: 16px; padding: 8px; border-radius: 10px; background: #0b2233; color: #e6f4fb; border: 1px solid var(--border); }
+  .tcRow { display: grid; grid-template-columns: 1.1fr 1fr 1fr 1.2fr; gap: 6px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 14px; }
+  .tcRow small { display: block; font-size: 11.5px; color: var(--muted); }
+  .tcHead { font-size: 11px; color: var(--muted); }
+  .tcOk { color: #34d399; } .tcWarn { color: #fbbf24; } .tcBad { color: #f87171; }
+  .tcVerdict { font-weight: 800; font-size: 15px !important; }
 </style>
 </head>
 <body>
@@ -526,7 +537,7 @@
     <button id="btnPacks" class="btn">📦 Offline Map Packs</button>
   </div>
   <div class="popFooter">
-    <span id="appVerText">v23 · Dec 29 06:51</span>
+    <span id="appVerText">v24 · Dec 29 07:01</span>
     <button id="btnCheckUpdate" class="btn sm" style="min-height:26px;padding:2px 8px;font-size:11px;">↻ Update</button>
   </div>
 </div>
@@ -800,7 +811,7 @@
   </div>
 </div>
 
-<!-- v22 Paddle UI -->
+<!-- v23 Paddle UI -->
 <div id="topBar">
   <div id="regionSeg" role="tablist" aria-label="Region">
     <button data-region="palau">Palau</button>
@@ -816,6 +827,20 @@
   <button id="fabGps" class="fab" aria-label="My location">◎</button>
 </div>
 <div id="layerPanel"></div>
+<div id="tcDlg" class="modalBackdrop"><div class="modalBox">
+  <div class="cardHead"><b style="font-size:17px">Tide check</b><button id="tcClose" class="btn sm">Done</button></div>
+  <div class="tcPick"><select id="tcStation" aria-label="Tide station"></select><input id="tcDate" type="date" aria-label="Date"></div>
+  <div id="tcNoaa"><button id="tcGet" class="btn"></button></div>
+  <div id="tcManual">
+    <p>Type the highs and lows from the <a href="https://www.bom.gov.au/oceanography/projects/ntc/tas_tide_tables.shtml" target="_blank" rel="noopener">official BOM table</a> as time then height in metres.</p>
+    <textarea id="tcText" rows="3" placeholder="04:42 1.32, 11:59 0.45, 17:51 1.10" autocomplete="off"></textarea>
+    <label class="chkRow"><input id="tcHour" type="checkbox"><span>Table is in standard time: add 1 hour (summer)</span></label>
+  </div>
+  <div id="tcResult"></div>
+  <div class="btnRow" id="tcMonthRow"><button id="tcMonthBtn" class="btn">Check the next 30 days</button></div>
+  <div id="tcMonth"></div>
+  <p style="font-size:11.5px;color:var(--muted)">✓ within 20 min and 0.15 m · ! within 45 min and 0.3 m · ✕ further out. Neither prediction includes wind or air-pressure effects.</p>
+</div></div>
 <div id="searchDlg">
   <div class="searchBar"><input id="searchInput" type="text" placeholder="Search places, pins, coordinates" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="search"><button id="searchClose" class="btn">Cancel</button></div>
   <div id="searchResults"></div>
@@ -887,7 +912,7 @@
       <h3>Data pack in use</h3>
       <div id="packPick"></div>
       <h3>Offline data</h3>
-      <div class="btnRow"><button id="mSetup" class="btn">✓ Setup checklist</button></div>
+      <div class="btnRow"><button id="mSetup" class="btn">✓ Setup checklist</button><button id="mTide" class="btn">≈ Tide check</button></div>
       <div class="btnRow"><button id="mPacks" class="btn">Offline packs</button><button id="mPins" class="btn">Pins & GPX</button></div>
       <div class="btnRow"><button id="mWx" class="btn">Weather download</button><button id="mUpdate" class="btn">Update app</button></div>
       <h3>Forecasts</h3>
